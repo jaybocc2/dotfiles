@@ -1,10 +1,6 @@
 local function setup()
-  local package_name = "notify"
-  local status_ok, package = pcall(require, package_name)
-  if not status_ok then
-    vim.notify("failed to load notify in plugins/notify.lua", "error")
-    return
-  end
+  local package = jaylib.loadpkg("notify")
+  if package == nil then return end
 
   vim.notify = package
 end
