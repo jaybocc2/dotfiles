@@ -58,7 +58,7 @@ Select `event` based on findings:
 
 **Autonomous / Batch / Watcher Mode**
 
-When reviewing tagged/team PRs in batch or watching PRs:
+For full queue discovery, auto-approval guardrails, and recurring watcher daemon orchestration, use the `reviewbot` skill. When reviewing tagged/team PRs in batch or watching PRs:
 - Skip low-risk PRs that are already approved.
 - Note concisely in the review body that the review is from Jay's personal reviewbot.
 - When watching reviewed PRs, check new commits and thread replies and approve once blocking concerns are resolved and CI checks pass.
