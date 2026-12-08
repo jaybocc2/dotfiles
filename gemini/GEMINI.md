@@ -21,6 +21,7 @@ never rebase or ammend commits. only merge origin/main and make new commits in m
 - code should prioritize readability
 - code should be concise, but not obfuscated.
 - single PR's should strive to be around 400 lines added maximum.  Any more than that is cognitively unreviewable.
+- avoid excessively defensive code and silent-skip fallbacks (speculative runtime privilege probes, redundant existence guards for objects guaranteed by earlier migrations, cargo-culted checks from prior files, `try/except ImportError`, pointless casting/`isinstance` on owned internal types); assume DB migrations run as DB owner and fail loudly instead.
 
 # code-review
 - default to static review only: do not run lint, build, test tools, `kustomize`, ad-hoc Python scripts, or live MCP queries just to review code (CI validates build/lint/tests).
