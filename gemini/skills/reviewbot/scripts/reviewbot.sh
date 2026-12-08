@@ -79,6 +79,9 @@ cmd_poll() {
 ${fields}  }"
       watch_fragment='fragment watched on PullRequest {
   number
+  title
+  url
+  author { login }
   state
   headRefOid
   reviewDecision
@@ -118,6 +121,7 @@ fragment prSummary on PullRequest {
   repository { nameWithOwner }
   number
   title
+  url
   author { login }
   createdAt
   updatedAt
@@ -136,6 +140,7 @@ ${watch_fragment}"
     def map_pr: {
       repo: .repository.nameWithOwner,
       number,
+      url,
       author: .author.login,
       createdAt,
       updatedAt,
@@ -152,6 +157,9 @@ ${watch_fragment}"
       watched: [
         (.data.repository // {} | to_entries[] | .value | select(. != null) | {
           number,
+          title,
+          url,
+          author: .author.login,
           state,
           headRefOid,
           reviewDecision,

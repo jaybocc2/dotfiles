@@ -5,7 +5,7 @@ description: >-
   (author:jaybocc2) and PRs requesting review from Jay (jaybocc2) or
   monacoinc/cloud-platform, reviews them using code-review-commons and
   pr-code-review standards, posts concise inline reviews disclosed as Jay's
-  personal reviewbot, and runs a 15-minute watcher daemon to approve (or
+  personal reviewbot, and runs a 5-minute watcher daemon to approve (or
   comment on self-authored) PRs once concerns and CI checks are resolved. Use
   when the user invokes /reviewbot or asks to watch/review their PR review
   queue autonomously.
@@ -37,7 +37,7 @@ Override any default when the user specifies otherwise:
 - **Team:** `monacoinc/cloud-platform`
 - **Org:** `monacoinc`
 - **Local repo (read-only static context):** `/Users/jaybendon/repos/work/main.monaco`
-- **Poll interval:** `*/15 * * * *` via `schedule` with `IsDaemon: true` (skip scheduling if the user asks for a single pass)
+- **Poll interval:** `*/5 * * * *` via `schedule` with `IsDaemon: true` (skip scheduling if the user asks for a single pass)
 - **Session start UTC timestamp:** Read `polledAt` from the initial `reviewbot.sh poll` JSON output (or pass `--since now` to start scoping team PRs from the current moment) — never call `date` in shell.
 
 ## Phase 1 — Discover & Triage PR Queue
@@ -99,9 +99,9 @@ Always disclose the personal reviewbot in the review `body`:
 - **Comment / holding approval:** single plain sentence (e.g., `_Automated review from Jay's personal reviewbot — watching and will approve once concerns are addressed._`)
 - **Request changes (`[CRITICAL]` / hard blockers on others' PRs):** single plain sentence + `_— Jay's personal reviewbot_`
 
-## Phase 4 — Recurring 15-Minute Watcher Daemon
+## Phase 4 — Recurring 5-Minute Watcher Daemon
 
-Unless the user requested a one-shot run, start one `schedule` task (`CronExpression: "*/15 * * * *"`, `IsDaemon: true`). Maintain a single active watcher schedule — if the user adds PRs or updates rules mid-session, kill the old schedule with `manage_task` before creating the replacement.
+Unless the user requested a one-shot run, start one `schedule` task (`CronExpression: "*/5 * * * *"`, `IsDaemon: true`). Maintain a single active watcher schedule — if the user adds PRs or updates rules mid-session, kill the old schedule with `manage_task` before creating the replacement.
 
 On each tick, run one combined poll call:
 
@@ -118,6 +118,28 @@ Process each tick concisely:
      ```bash
      /Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>
      ```
-     For **low/moderate-risk** PRs, approve once all concerns are resolved and CI passes (for `authored` PRs, post `event: "COMMENT"` with `LGTM — concerns addressed.\n\n_— Jay's personal reviewbot_` instead of `APPROVE`). For **high-risk** PRs, never auto-approve — post any follow-up `COMMENT` (or note that concerns are resolved and CI is green) and notify Jay for manual sign-off.
+     For **low/moderate-risk** PRs, approve once all concerns are resolved and CI passes (for `authored` PRs, post `event: "COMMENT"` with `LGTM — concerns addressed.\n\n_— Jay's personal reviewbot_` instead of `APPROVE`). For **high-risk** PRs, never auto-approve — post any follow-up `COMMENT` (or note that concerns are resolved and CI is green) and surface it under **Needs Your Review / Input**.
 2. **New PRs & Authored PRs:** Run Phases 1–3 on newly qualifying `direct`/`team` PRs and any `authored` PRs whose `headRefOid` changed past `latestJayReviewOid`; add any commented, blocked, pending-CI, or high-risk PRs to the watch list.
-3. **Report concisely:** Summarize only status changes, new reviews, or approvals (or a 1-line "no changes" note).
+
+### Periodic Output Format
+
+Always isolate PRs waiting on Jay at the top of every tick report (even when nothing changed on the tick, so Jay never has to scroll back):
+
+- **What belongs in `### Needs Your Review / Input`:**
+  - High-risk PRs ready for manual sign-off (clean + CI green, or clean pending Jay's eyes)
+  - PRs blocked on a human judgment call (unverified non-prod secrets/keys, author pushing back or asking a design question, unresolved `[CRITICAL]`/`[HIGH]` concerns needing Jay's call)
+  - Jay's own (`authored`) PRs that have unresolved `[CRITICAL]`/`[HIGH]`/`[MEDIUM]` findings to address
+- **Format when >= 1 PR needs Jay's review/input:**
+
+  ```markdown
+  ### Needs Your Review / Input
+  - [#<num>](<url>) — <short title> (<author>) · **<action/reason>** · CI: <status>
+
+  ### Activity (Tick <N> · <UTC>)
+  - <compact bullet per new review, approval, CI transition, or merged/dropped PR; or "No new activity.">
+
+  Watching: <N> PRs
+  ```
+
+- **Format when 0 PRs need Jay's input and nothing changed:**
+  `Tick <N> (<UTC>): no changes; 0 PRs waiting on your input (watching <M> PRs).`
