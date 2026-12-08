@@ -4,6 +4,9 @@
 - use `sg` (`ast-grep`) CLI for AST/structural code search, `rg` for text search, `fd` for file discovery, and `jq` / `yq` for filtering JSON/YAML outputs.
 - do not write or run ad-hoc `python3` scripts or one-liners for file search, text processing, or JSON/log filtering when `read_file`, `rg`, `fd`, `sg`, or `jq` can do the job.
 - when querying MCP tools (Datadog, Linear, Notion, Retool), scope queries tightly (narrow time ranges, targeted filters, explicit limits) to avoid oversized payloads spilling to raw output files.
+- prefer batching CLI queries and filtering output with bash/pipes (`gh`, `jq`, etc.) in a single shell call rather than making many sequential round-trips that waste tokens.
+- for recurring or unattended multi-step bash workflows, encapsulate the logic in an executable script under `~/.gemini/skills/<skill>/scripts/` rather than repeating ad-hoc multi-line shell wrappers (`VAR=$(...)`, `if`/`for`, heredocs) that break prefix-based command auto-approval.
+- store personal Antigravity skills under `~/.gemini/skills/<name>/` (tracked in dotfiles) rather than `~/.gemini/config/plugins/`.
 
 # Git operations
 never rebase or ammend commits. only merge origin/main and make new commits in monaco repos.

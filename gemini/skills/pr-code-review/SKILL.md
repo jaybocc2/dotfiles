@@ -53,13 +53,15 @@ Write the JSON payload (`commit_id` / `headRefOid`, `event`, `body`, and `commen
 
 Select `event` based on findings:
 - `REQUEST_CHANGES`: Mandatory for `[CRITICAL]` issues (including production credentials/keys in non-prod) and blocking `[HIGH]` issues when requesting changes.
-- `APPROVE`: When clean or only non-blocking feedback remains, after confirming all existing reviewer/bot threads are addressed or benign.
-- `COMMENT`: When leaving feedback without approving or requesting changes, or when explicitly requested by the user.
+- `APPROVE`: Only on low/moderate-risk PRs authored by someone else when clean (or only non-blocking feedback remains), after confirming all existing reviewer/bot threads are addressed or benign. Never auto-approve high-risk PRs (secrets/IAM/auth, prod infra/networking/stateful Terraform, DB migrations/data-deletion pipelines, oversized ~400+ line or mixed infra+app PRs).
+- `COMMENT`: Always use `COMMENT` on self-authored PRs (GitHub forbids `APPROVE`/`REQUEST_CHANGES` on your own PRs), on clean high-risk PRs deferred for manual human sign-off, when leaving feedback without approving/requesting changes, or when explicitly requested.
 
 **Autonomous / Batch / Watcher Mode**
 
 For full queue discovery, auto-approval guardrails, and recurring watcher daemon orchestration, use the `reviewbot` skill. When reviewing tagged/team PRs in batch or watching PRs:
+- Always review your own open PRs (`author == viewer`) using `event: "COMMENT"` only.
 - Skip low-risk PRs that are already approved.
 - Note concisely in the review body that the review is from Jay's personal reviewbot.
-- When watching reviewed PRs, check new commits and thread replies and approve once blocking concerns are resolved and CI checks pass.
+- Never auto-approve high-risk PRs; post `COMMENT` (or `REQUEST_CHANGES` for `[CRITICAL]`/blockers) and defer approval to manual sign-off.
+- When watching low/moderate-risk PRs, check new commits and thread replies and approve (or `COMMENT` on self-authored PRs) once blocking concerns are resolved and CI checks pass.
 </SUBMIT_REVIEW>
