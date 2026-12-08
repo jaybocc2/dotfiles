@@ -18,10 +18,13 @@ description: >-
 Activate `code-review-commons` and `pr-code-review` (plus `gh-cli` if needed). Follow their review checklists, severity calibration, inline comment formatting, and static-review-only rules. Use the batched helper script below for all GitHub operations to minimize tool calls, keep output compact, and match a single stable command prefix:
 
 - **Helper script:** `/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh`
-  - `poll [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601] [--watch num1,num2,...]`
-  - `inspect <owner/repo> <pr_num> [--no-diff]`
+  - `poll [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601|now] [--watch num1,num2,...]`
+  - `inspect <owner/repo> <pr_num> [pr_num2 ...] [--no-diff]`
   - `compare <owner/repo> <pr_num> <old_sha> <new_sha>`
   - `submit <owner/repo> <pr_num> <expected_head_sha> <payload.json>`
+
+> [!IMPORTANT]
+> **Every `run_command` call MUST start directly with `/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh`** — NEVER prepend `VAR=$(...)`, `date`, `echo`, `for`, `if`, or `&&` chains. Anything before the script path breaks the `settings.json` prefix allowlist and forces manual permission prompts.
 
 ## Configuration Defaults
 
@@ -32,17 +35,17 @@ Override any default when the user specifies otherwise:
 - **Org:** `monacoinc`
 - **Local repo (read-only static context):** `/Users/jaybendon/repos/work/main.monaco`
 - **Poll interval:** `*/15 * * * *` via `schedule` with `IsDaemon: true` (skip scheduling if the user asks for a single pass)
-- **Session start UTC timestamp:** Capture `date -u +%Y-%m-%dT%H:%M:%SZ` (or derive from conversation metadata) at startup to scope newly arriving team PRs without pulling in stale pre-existing backlog.
+- **Session start UTC timestamp:** Read `polledAt` from the initial `reviewbot.sh poll` JSON output (or pass `--since now` to start scoping team PRs from the current moment) — never call `date` in shell.
 
 ## Phase 1 — Discover & Triage PR Queue
 
 Run one batched discovery call (plus any PR numbers explicitly added by the user):
 
 ```bash
-/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh poll --since <session_start_utc>
+/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh poll --since now
 ```
 
-(Omit `--since` on the first pass only if the user explicitly asks to clear the full existing team backlog. `poll` returns `authored` — all open non-draft PRs authored by `jaybocc2` in `org:monacoinc`, never filtered by `--since` — alongside `watched`, `direct`, and `team`.)
+Save the returned `polledAt` timestamp and pass it as `--since <polledAt>` on subsequent watcher ticks. (Omit `--since` on the first pass only if the user explicitly asks to clear the full existing team backlog. `poll` returns `authored` — all open non-draft PRs authored by `jaybocc2` in `org:monacoinc`, never filtered by `--since` — alongside `watched`, `direct`, and `team`.)
 
 Apply triage filters before inspecting diffs:
 
@@ -54,10 +57,10 @@ Apply triage filters before inspecting diffs:
 
 ## Phase 2 — Inspect Each Qualifying PR
 
-Fetch metadata, CI checks, all reviews, all inline/issue comments (including `parameterai[bot]` / Parameter Sentinel and `devin-ai-integration[bot]`), and the diff in a single call:
+Fetch metadata, CI checks, all reviews, all inline/issue comments (including `parameterai[bot]` / Parameter Sentinel and `devin-ai-integration[bot]`), and the diff for one or more PRs in a single call (no shell `for` loops):
 
 ```bash
-/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh inspect <owner/repo> <pr_num>
+/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh inspect <owner/repo> <pr_num1> [pr_num2 ...]
 ```
 
 Use read-only tools (`read_file`, `rg`, `fd`, `sg`) in `/Users/jaybendon/repos/work/main.monaco` when checking surrounding callers or dependency cycles; default to static review only (no linters, test suites, `kustomize`, or live MCPs). Apply all `code-review-commons` checks (Terraform module cycles, Python import cycles / `tach.toml`, AI slop / `try/except ImportError` / pointless casting & `isinstance` trees on owned types / "make test pass" hacks, useless tests, DRY with env & migration exceptions, security & platform/DB guardrails).

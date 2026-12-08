@@ -4,8 +4,8 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  reviewbot.sh poll [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601] [--watch num1,num2,...]
-  reviewbot.sh inspect <owner/repo> <pr_num> [--no-diff]
+  reviewbot.sh poll [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601|now] [--watch num1,num2,...]
+  reviewbot.sh inspect <owner/repo> <pr_num> [pr_num2 ...] [--no-diff]
   reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>
   reviewbot.sh submit <owner/repo> <pr_num> <expected_head_sha> <payload.json>
 EOF
@@ -52,6 +52,11 @@ cmd_poll() {
   validate_repo "$repo"
   local owner="${repo%%/*}"
   local name="${repo#*/}"
+  local polled_at
+  polled_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [[ "$since" == "now" ]]; then
+    since="$polled_at"
+  fi
 
   local watch_block=""
   local watch_fragment=""
@@ -121,7 +126,7 @@ fragment prSummary on PullRequest {
 }
 ${watch_fragment}"
 
-  gh api graphql -f query="$query" | jq --arg user "$user" --arg since "$since" '
+  gh api graphql -f query="$query" | jq --arg user "$user" --arg since "$since" --arg polled_at "$polled_at" '
     def not_bot: ((.author.login // "") | IN("dependabot", "dependabot[bot]", "devin-ai-integration", "devin-ai-integration[bot]") | not);
     def map_pr: {
       repo: .repository.nameWithOwner,
@@ -138,6 +143,7 @@ ${watch_fragment}"
       title
     };
     {
+      polledAt: $polled_at,
       watched: [
         (.data.repository // {} | to_entries[] | .value | select(. != null) | {
           number,
@@ -157,54 +163,64 @@ ${watch_fragment}"
 }
 
 cmd_inspect() {
-  [[ $# -ge 2 ]] || die "Usage: reviewbot.sh inspect <owner/repo> <pr_num> [--no-diff]"
+  [[ $# -ge 2 ]] || die "Usage: reviewbot.sh inspect <owner/repo> <pr_num> [pr_num2 ...] [--no-diff]"
   local repo="$1"
-  local pr_num="$2"
-  shift 2
+  shift
+
+  validate_repo "$repo"
 
   local no_diff=false
+  local pr_nums=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --no-diff) no_diff=true; shift ;;
       -h|--help) usage; exit 0 ;;
-      *) die "Unknown option for inspect: $1" ;;
+      -*) die "Unknown option for inspect: $1" ;;
+      *)
+        validate_pr_num "$1"
+        pr_nums+=("$1")
+        shift
+        ;;
     esac
   done
 
-  validate_repo "$repo"
-  validate_pr_num "$pr_num"
+  [[ ${#pr_nums[@]} -gt 0 ]] || die "Usage: reviewbot.sh inspect <owner/repo> <pr_num> [pr_num2 ...] [--no-diff]"
 
-  echo "=== METADATA ==="
-  gh pr view "$pr_num" -R "$repo" --json number,title,state,isDraft,author,baseRefName,headRefName,headRefOid,reviewDecision,additions,deletions,changedFiles,url,files,body,statusCheckRollup | jq '{
-    number,
-    title,
-    state,
-    isDraft,
-    author: .author.login,
-    baseRefName,
-    headRefName,
-    headRefOid,
-    reviewDecision,
-    diff: "+\(.additions)/-\(.deletions) (\(.changedFiles)f)",
-    url,
-    files: [.files[].path],
-    checks: [.statusCheckRollup[]? | {name: (.name // .context), status: (.status // .state), conclusion: (.conclusion // null)}],
-    body
-  }'
+  local pr_num
+  for pr_num in "${pr_nums[@]}"; do
+    echo "########## PR #${pr_num} (${repo}) ##########"
+    echo "=== METADATA ==="
+    gh pr view "$pr_num" -R "$repo" --json number,title,state,isDraft,author,baseRefName,headRefName,headRefOid,reviewDecision,additions,deletions,changedFiles,url,files,body,statusCheckRollup | jq '{
+      number,
+      title,
+      state,
+      isDraft,
+      author: .author.login,
+      baseRefName,
+      headRefName,
+      headRefOid,
+      reviewDecision,
+      diff: "+\(.additions)/-\(.deletions) (\(.changedFiles)f)",
+      url,
+      files: [.files[].path],
+      checks: [.statusCheckRollup[]? | {name: (.name // .context), status: (.status // .state), conclusion: (.conclusion // null)}],
+      body
+    }'
 
-  echo "=== REVIEWS ==="
-  gh api "repos/${repo}/pulls/${pr_num}/reviews" --jq '[.[] | {id, user: .user.login, state, submitted_at, body}]'
+    echo "=== REVIEWS ==="
+    gh api "repos/${repo}/pulls/${pr_num}/reviews" --jq '[.[] | {id, user: .user.login, state, submitted_at, body}]'
 
-  echo "=== REVIEW_COMMENTS ==="
-  gh api "repos/${repo}/pulls/${pr_num}/comments" --jq '[.[] | {id, in_reply_to_id, user: .user.login, path, line, side, created_at, body}]'
+    echo "=== REVIEW_COMMENTS ==="
+    gh api "repos/${repo}/pulls/${pr_num}/comments" --jq '[.[] | {id, in_reply_to_id, user: .user.login, path, line, side, created_at, body}]'
 
-  echo "=== ISSUE_COMMENTS ==="
-  gh api "repos/${repo}/issues/${pr_num}/comments" --jq '[.[] | {id, user: .user.login, created_at, body}]'
+    echo "=== ISSUE_COMMENTS ==="
+    gh api "repos/${repo}/issues/${pr_num}/comments" --jq '[.[] | {id, user: .user.login, created_at, body}]'
 
-  if [[ "$no_diff" == false ]]; then
-    echo "=== DIFF ==="
-    gh pr diff "$pr_num" -R "$repo"
-  fi
+    if [[ "$no_diff" == false ]]; then
+      echo "=== DIFF ==="
+      gh pr diff "$pr_num" -R "$repo"
+    fi
+  done
 }
 
 cmd_compare() {
