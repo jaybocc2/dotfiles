@@ -49,7 +49,7 @@ Activate the `code-review-commons` skill for persona, mindset, checklist, constr
 
 **Submitting the Review (`gh api`)**
 
-Submit via `gh api repos/<owner>/<repo>/pulls/<num>/reviews --method POST --input <payload.json>` with `commit_id` (`headRefOid`), `event`, `body`, and `comments`.
+Write the JSON payload (`commit_id` / `headRefOid`, `event`, `body`, and `comments`) via `write_file` and submit with `gh api repos/<owner>/<repo>/pulls/<num>/reviews --method POST --input <payload.json>` (or use `/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh submit <owner/repo> <num> <headRefOid> <payload.json>` for atomic `OPEN` + `headRefOid` verification).
 
 Select `event` based on findings:
 - `REQUEST_CHANGES`: Mandatory for `[CRITICAL]` issues (including production credentials/keys in non-prod) and blocking `[HIGH]` issues when requesting changes.

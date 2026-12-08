@@ -1,19 +1,27 @@
 ---
 name: reviewbot
 description: >-
-  Autonomous GitHub PR reviewbot that discovers PRs requesting review from Jay
-  (jaybocc2) or monacoinc/cloud-platform, reviews them using code-review-commons
-  and pr-code-review standards, posts concise inline reviews disclosed as Jay's
-  personal reviewbot, and runs a 15-minute watcher daemon to approve PRs once
-  concerns and CI checks are resolved. Use when the user invokes /reviewbot or
-  asks to watch/review their PR review queue autonomously.
+  Autonomous GitHub PR reviewbot that discovers Jay's own open PRs
+  (author:jaybocc2) and PRs requesting review from Jay (jaybocc2) or
+  monacoinc/cloud-platform, reviews them using code-review-commons and
+  pr-code-review standards, posts concise inline reviews disclosed as Jay's
+  personal reviewbot, and runs a 15-minute watcher daemon to approve (or
+  comment on self-authored) PRs once concerns and CI checks are resolved. Use
+  when the user invokes /reviewbot or asks to watch/review their PR review
+  queue autonomously.
 ---
 
 # Reviewbot
 
 ## Dependencies & Standards
 
-Activate `code-review-commons` and `pr-code-review` (plus `gh-cli` if needed). Follow their review checklists, severity calibration, inline comment formatting, and static-review-only rules. This skill adds autonomous queue discovery, approval guardrails, and the recurring watcher daemon.
+Activate `code-review-commons` and `pr-code-review` (plus `gh-cli` if needed). Follow their review checklists, severity calibration, inline comment formatting, and static-review-only rules. Use the batched helper script below for all GitHub operations to minimize tool calls, keep output compact, and match a single stable command prefix:
+
+- **Helper script:** `/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh`
+  - `poll [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601] [--watch num1,num2,...]`
+  - `inspect <owner/repo> <pr_num> [--no-diff]`
+  - `compare <owner/repo> <pr_num> <old_sha> <new_sha>`
+  - `submit <owner/repo> <pr_num> <expected_head_sha> <payload.json>`
 
 ## Configuration Defaults
 
@@ -24,124 +32,86 @@ Override any default when the user specifies otherwise:
 - **Org:** `monacoinc`
 - **Local repo (read-only static context):** `/Users/jaybendon/repos/work/main.monaco`
 - **Poll interval:** `*/15 * * * *` via `schedule` with `IsDaemon: true` (skip scheduling if the user asks for a single pass)
-- **Session start UTC timestamp:** Capture `date -u +%Y-%m-%dT%H:%M:%SZ` at startup to scope newly arriving team PRs without pulling in stale pre-existing backlog.
+- **Session start UTC timestamp:** Capture `date -u +%Y-%m-%dT%H:%M:%SZ` (or derive from conversation metadata) at startup to scope newly arriving team PRs without pulling in stale pre-existing backlog.
 
 ## Phase 1 — Discover & Triage PR Queue
 
-Run a single `gh api graphql` query covering direct requests and team requests (plus any PR numbers explicitly added by the user):
+Run one batched discovery call (plus any PR numbers explicitly added by the user):
 
-```graphql
-{
-  directPrs: search(query: "is:open is:pr org:monacoinc user-review-requested:jaybocc2 draft:false", type: ISSUE, first: 30) {
-    nodes { ...prSummary }
-  }
-  teamPrs: search(query: "is:open is:pr org:monacoinc team-review-requested:monacoinc/cloud-platform draft:false", type: ISSUE, first: 50) {
-    nodes { ...prSummary }
-  }
-}
-fragment prSummary on PullRequest {
-  repository { nameWithOwner }
-  number
-  title
-  author { login }
-  createdAt
-  updatedAt
-  baseRefName
-  reviewDecision
-  additions
-  deletions
-  changedFiles
-  reviews(last: 10) { nodes { author { login } state } }
-}
+```bash
+/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh poll --since <session_start_utc>
 ```
+
+(Omit `--since` on the first pass only if the user explicitly asks to clear the full existing team backlog. `poll` returns `authored` — all open non-draft PRs authored by `jaybocc2` in `org:monacoinc`, never filtered by `--since` — alongside `watched`, `direct`, and `team`.)
 
 Apply triage filters before inspecting diffs:
 
-1. **Skip drafts and bot authors** (`dependabot`, `devin-ai-integration[bot]`).
-2. **Skip low-risk PRs that are already approved** (`reviewDecision == "APPROVED"` and small/routine non-security diff).
-3. **Skip PRs already reviewed by `jaybocc2` at the current `headRefOid`**, unless new commits or thread replies arrived since Jay's last review.
-4. **Stacked PRs:** If a PR's prerequisite PR is not yet merged/deployed, diff against its actual `baseRefName`, post any findings or note the prerequisite hold, and add it to the watch list instead of approving prematurely.
+1. **Always review `authored` PRs** (your own open non-draft PRs), even if already approved by someone else; only skip an `authored` PR when `latestJayReviewOid == headRefOid` (already reviewed at the current head commit).
+2. **Skip drafts and bot authors** (`dependabot`, `devin-ai-integration[bot]` — already filtered by `poll`).
+3. **Skip low-risk non-authored PRs that are already approved** (`decision == "APPROVED"` and small/routine non-security diff).
+4. **Skip PRs already reviewed by `jaybocc2` at the current `headRefOid`**, unless new commits or thread replies arrived since Jay's last review.
+5. **Stacked PRs:** If a PR's prerequisite PR is not yet merged/deployed, diff against its actual `baseRefName`, post any findings or note the prerequisite hold, and add it to the watch list instead of approving prematurely.
 
 ## Phase 2 — Inspect Each Qualifying PR
 
-1. **Fetch metadata & CI status:**
-   ```bash
-   gh pr view <num> -R <repo> --json number,title,body,baseRefName,headRefName,headRefOid,state,reviewDecision,reviews,comments,statusCheckRollup,files,url
-   ```
-2. **Read all existing comments & bot threads (mandatory before approving):**
-   ```bash
-   gh api repos/<repo>/pulls/<num>/comments
-   gh api repos/<repo>/pulls/<num>/reviews
-   ```
-   Check every thread from humans and bots (including `parameterai[bot]` / Parameter Sentinel and `devin-ai-integration[bot]`).
-3. **Inspect diff & static context:**
-   - Run `gh pr diff <num> -R <repo>`.
-   - Use read-only tools (`read_file`, `rg`, `fd`, `sg`) in `/Users/jaybendon/repos/work/main.monaco` to verify callers or dependency cycles; default to static review only (no linters, test suites, `kustomize`, or live MCPs).
-   - Apply all `code-review-commons` checks (Terraform module dependency cycles, Python import cycles / `tach.toml`, AI slop / `try/except ImportError` / pointless casting & `isinstance` trees on owned types / "make test pass" hacks, useless tests, DRY with env & migration exceptions, security & platform/DB guardrails).
+Fetch metadata, CI checks, all reviews, all inline/issue comments (including `parameterai[bot]` / Parameter Sentinel and `devin-ai-integration[bot]`), and the diff in a single call:
+
+```bash
+/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh inspect <owner/repo> <pr_num>
+```
+
+Use read-only tools (`read_file`, `rg`, `fd`, `sg`) in `/Users/jaybendon/repos/work/main.monaco` when checking surrounding callers or dependency cycles; default to static review only (no linters, test suites, `kustomize`, or live MCPs). Apply all `code-review-commons` checks (Terraform module cycles, Python import cycles / `tach.toml`, AI slop / `try/except ImportError` / pointless casting & `isinstance` trees on owned types / "make test pass" hacks, useless tests, DRY with env & migration exceptions, security & platform/DB guardrails).
 
 ### Auto-Approval Guardrails (Hard Stops)
 
+- **High-risk PRs (never auto-approve):** Never auto-approve high-risk PRs on initial review or on watcher ticks; review and post findings via `COMMENT` (or `REQUEST_CHANGES` for `[CRITICAL]` / hard blockers), and if clean, post `COMMENT` (`No issues found; holding approval for Jay's manual sign-off (high-risk change).\n\n_— Jay's personal reviewbot_`) — **never** `APPROVE`. High-risk includes:
+  - Secrets, credentials, KMS, IAM roles/policies/trust boundaries, OAuth/OIDC/RBAC, or auth/authz logic.
+  - Production infrastructure & networking (`live/production/` Terraform, VPC/Tailscale/DNS/CDN/WAF/security groups, RDS/Aurora, S3 buckets/retention, EKS/cluster upgrades, destructive/stateful infra changes).
+  - Database migrations (locking/triggers/publications/backfills) and data-mutating/deletion/retention/restore pipelines.
+  - Large or cross-cutting PRs (~400+ lines added, mixed infra + app code, or multi-tenant `org_id`/compliance/billing boundaries).
+  - Any PR with a `[CRITICAL]` or `[HIGH]` finding (even after replies/fixes, require human sign-off if risk remains high).
 - **Secrets & non-prod keys:** Never approve storing production credentials, API keys, or secrets (or credentials granting access to production projects/resources) in dev/staging/non-prod — classify as `[CRITICAL]` and submit `REQUEST_CHANGES`. Never auto-approve new secrets/keys in non-prod without confirming the key is unique and scoped strictly to that non-production environment — flag as high risk (`[HIGH]`/`[CRITICAL]`) and hold approval for confirmation.
 - **Unresolved threads:** Never approve while unresolved security or substantive bot/reviewer findings remain unaddressed.
-- **Pending or failing CI:** If the PR is otherwise clean, hold `APPROVE` and add it to the watch list so the next tick approves once relevant CI checks pass. Never approve while relevant tests/checks are failing.
+- **Pending or failing CI:** If a low/moderate-risk PR is otherwise clean, hold `APPROVE` and add it to the watch list so the next tick approves once relevant CI checks pass. Never approve while relevant tests/checks are failing.
 
-## Phase 3 — Post Review (`gh api`)
+## Phase 3 — Post Review
 
-Submit via `gh api repos/<repo>/pulls/<num>/reviews --method POST --input -` following `pr-code-review` formatting (`MEDIUM`+ non-test findings plus useless/AI-slop tests, explicit `path`/`line`/`side`, `[SEVERITY]` prefix, `suggestion` blocks <= 10 lines, no PR summary, no excessive bolding/headers). Never double-review at the same `headRefOid`.
+Write the review JSON payload (`commit_id`, `event`, `body`, `comments`) to `<scratch_dir>/review_<num>.json` via `write_file`, then atomically validate PR state + `headRefOid` and submit in one call:
+
+```bash
+/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh submit <owner/repo> <pr_num> <expected_head_sha> <scratch_dir>/review_<num>.json
+```
+
+Follow `pr-code-review` formatting (`MEDIUM`+ non-test findings plus useless/AI-slop tests, explicit `path`/`line`/`side`, `[SEVERITY]` prefix, `suggestion` blocks <= 10 lines, no PR summary, no excessive bolding/headers). Never double-review at the same `headRefOid`.
 
 Always disclose the personal reviewbot in the review `body`:
 
-- **Clean approval:** `LGTM\n\n_— Jay's personal reviewbot_` (or `LGTM — concerns addressed.\n\n_— Jay's personal reviewbot_` on re-review)
-- **Approval with non-blocking comments:** `approved w/ comments\n\n_— Jay's personal reviewbot_`
+- **Self-authored PR rule (`author == jaybocc2`):** GitHub forbids `APPROVE` and `REQUEST_CHANGES` on your own PRs, so **always** submit `event: "COMMENT"`. When clean, post `LGTM — no issues found.\n\n_— Jay's personal reviewbot_`; when issues exist, post inline `[CRITICAL]`/`[HIGH]`/`[MEDIUM]` comments with a concise 1-line body flagging any blockers.
+- **Clean high-risk PRs (never auto-approve):** Submit `event: "COMMENT"` with `No issues found; holding approval for Jay's manual sign-off (high-risk change).\n\n_— Jay's personal reviewbot_`.
+- **Clean approval (low/moderate-risk others' PRs):** `LGTM\n\n_— Jay's personal reviewbot_` (or `LGTM — concerns addressed.\n\n_— Jay's personal reviewbot_` on re-review)
+- **Approval with non-blocking comments (low/moderate-risk others' PRs):** `approved w/ comments\n\n_— Jay's personal reviewbot_`
 - **Comment / holding approval:** single plain sentence (e.g., `_Automated review from Jay's personal reviewbot — watching and will approve once concerns are addressed._`)
-- **Request changes (`[CRITICAL]` / hard blockers):** single plain sentence + `_— Jay's personal reviewbot_`
+- **Request changes (`[CRITICAL]` / hard blockers on others' PRs):** single plain sentence + `_— Jay's personal reviewbot_`
 
 ## Phase 4 — Recurring 15-Minute Watcher Daemon
 
 Unless the user requested a one-shot run, start one `schedule` task (`CronExpression: "*/15 * * * *"`, `IsDaemon: true`). Maintain a single active watcher schedule — if the user adds PRs or updates rules mid-session, kill the old schedule with `manage_task` before creating the replacement.
 
-On each tick, run one combined `gh api graphql` query covering watched PRs and new PR discovery:
+On each tick, run one combined poll call:
 
-```graphql
-{
-  repository(owner: "monacoinc", name: "monaco") {
-    p<NUM>: pullRequest(number: <NUM>) { ...watched }
-  }
-  directPrs: search(query: "is:open is:pr org:monacoinc user-review-requested:jaybocc2 draft:false", type: ISSUE, first: 30) {
-    nodes { ...prSummary }
-  }
-  teamPrs: search(query: "is:open is:pr org:monacoinc team-review-requested:monacoinc/cloud-platform draft:false", type: ISSUE, first: 50) {
-    nodes { ...prSummary }
-  }
-}
-fragment watched on PullRequest {
-  number
-  state
-  headRefOid
-  reviewDecision
-  updatedAt
-  commits(last: 1) {
-    nodes { commit { oid statusCheckRollup { state } } }
-  }
-  comments(last: 5) {
-    nodes { author { login } createdAt body }
-  }
-  reviewThreads(last: 20) {
-    nodes {
-      isResolved
-      path
-      line
-      comments(first: 10) { nodes { author { login } createdAt body } }
-    }
-  }
-}
+```bash
+/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh poll --since <session_start_utc> --watch <num1,num2,...>
 ```
 
 Process each tick concisely:
 
-1. **Watched PRs** (commented, blocked, pending-CI, or waiting on a prerequisite):
+1. **Watched PRs** (commented, blocked, pending-CI, high-risk, or waiting on a prerequisite):
    - Drop from the watch list once `CLOSED`, `MERGED`, or `APPROVED` by `jaybocc2` (and not reversed).
-   - If held solely for pending CI and CI is now green with no new commits/findings, submit `APPROVE`.
-   - If new commits or replies arrived, inspect the incremental diff (`gh api repos/<repo>/compare/<old_sha>...<new_sha>`), updated `gh pr diff`, and all review/bot threads; approve if all concerns are resolved and CI passes, otherwise post concise inline follow-up comments.
-2. **New PRs:** Run Phases 1–3 on newly qualifying PRs (team PRs updated/created since session start; any direct requests or user-added PRs) and add any commented, blocked, or pending-CI PRs to the watch list.
+   - If a **low/moderate-risk** PR was held solely for pending CI and `ci` is now green with no new commits/findings, submit `APPROVE`.
+   - If new commits or replies arrived, inspect the incremental diff and full updated context in one call:
+     ```bash
+     /Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>
+     ```
+     For **low/moderate-risk** PRs, approve once all concerns are resolved and CI passes (for `authored` PRs, post `event: "COMMENT"` with `LGTM — concerns addressed.\n\n_— Jay's personal reviewbot_` instead of `APPROVE`). For **high-risk** PRs, never auto-approve — post any follow-up `COMMENT` (or note that concerns are resolved and CI is green) and notify Jay for manual sign-off.
+2. **New PRs & Authored PRs:** Run Phases 1–3 on newly qualifying `direct`/`team` PRs and any `authored` PRs whose `headRefOid` changed past `latestJayReviewOid`; add any commented, blocked, pending-CI, or high-risk PRs to the watch list.
 3. **Report concisely:** Summarize only status changes, new reviews, or approvals (or a 1-line "no changes" note).

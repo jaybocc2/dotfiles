@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage:
+  reviewbot.sh poll [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601] [--watch num1,num2,...]
+  reviewbot.sh inspect <owner/repo> <pr_num> [--no-diff]
+  reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>
+  reviewbot.sh submit <owner/repo> <pr_num> <expected_head_sha> <payload.json>
+EOF
+}
+
+die() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
+
+validate_repo() {
+  [[ "$1" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "Invalid repo format: $1"
+}
+
+validate_pr_num() {
+  [[ "$1" =~ ^[0-9]+$ ]] || die "Invalid PR number: $1"
+}
+
+validate_sha() {
+  [[ "$1" =~ ^[0-9A-Za-z._-]+$ ]] || die "Invalid SHA/ref: $1"
+}
+
+cmd_poll() {
+  local repo="monacoinc/monaco"
+  local org="monacoinc"
+  local user="jaybocc2"
+  local team="monacoinc/cloud-platform"
+  local since=""
+  local watch=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --repo) repo="${2:-}"; shift 2 ;;
+      --org) org="${2:-}"; shift 2 ;;
+      --user) user="${2:-}"; shift 2 ;;
+      --team) team="${2:-}"; shift 2 ;;
+      --since) since="${2:-}"; shift 2 ;;
+      --watch) watch="${2:-}"; shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "Unknown option for poll: $1" ;;
+    esac
+  done
+
+  validate_repo "$repo"
+  local owner="${repo%%/*}"
+  local name="${repo#*/}"
+
+  local watch_block=""
+  local watch_fragment=""
+  if [[ -n "$watch" ]]; then
+    local fields=""
+    local num
+    IFS=',' read -ra nums <<< "$watch"
+    for num in "${nums[@]}"; do
+      [[ -z "$num" ]] && continue
+      validate_pr_num "$num"
+      fields+="    p${num}: pullRequest(number: ${num}) { ...watched }"$'\n'
+    done
+    if [[ -n "$fields" ]]; then
+      watch_block="  repository(owner: \"${owner}\", name: \"${name}\") {
+${fields}  }"
+      watch_fragment='fragment watched on PullRequest {
+  number
+  state
+  headRefOid
+  reviewDecision
+  updatedAt
+  commits(last: 1) {
+    nodes { commit { oid statusCheckRollup { state } } }
+  }
+  comments(last: 5) {
+    nodes { author { login } createdAt body }
+  }
+  reviewThreads(last: 20) {
+    nodes {
+      isResolved
+      path
+      line
+      comments(first: 10) { nodes { author { login } createdAt body } }
+    }
+  }
+}'
+    fi
+  fi
+
+  local query
+  query="{
+${watch_block}
+  authoredPrs: search(query: \"is:open is:pr org:${org} author:${user} draft:false\", type: ISSUE, first: 30) {
+    nodes { ...prSummary }
+  }
+  directPrs: search(query: \"is:open is:pr org:${org} user-review-requested:${user} draft:false\", type: ISSUE, first: 30) {
+    nodes { ...prSummary }
+  }
+  teamPrs: search(query: \"is:open is:pr org:${org} team-review-requested:${team} draft:false\", type: ISSUE, first: 50) {
+    nodes { ...prSummary }
+  }
+}
+fragment prSummary on PullRequest {
+  repository { nameWithOwner }
+  number
+  title
+  author { login }
+  createdAt
+  updatedAt
+  baseRefName
+  headRefOid
+  reviewDecision
+  additions
+  deletions
+  changedFiles
+  reviews(last: 10) { nodes { author { login } state commit { oid } } }
+}
+${watch_fragment}"
+
+  gh api graphql -f query="$query" | jq --arg user "$user" --arg since "$since" '
+    def not_bot: ((.author.login // "") | IN("dependabot", "dependabot[bot]", "devin-ai-integration", "devin-ai-integration[bot]") | not);
+    def map_pr: {
+      repo: .repository.nameWithOwner,
+      number,
+      author: .author.login,
+      createdAt,
+      updatedAt,
+      base: .baseRefName,
+      headRefOid,
+      decision: .reviewDecision,
+      diff: "+\(.additions)/-\(.deletions) (\(.changedFiles)f)",
+      jayReviewed: ([.reviews.nodes[] | select(.author.login == $user)] | length > 0),
+      latestJayReviewOid: ([.reviews.nodes[] | select(.author.login == $user) | .commit.oid] | last // null),
+      title
+    };
+    {
+      watched: [
+        (.data.repository // {} | to_entries[] | .value | select(. != null) | {
+          number,
+          state,
+          headRefOid,
+          reviewDecision,
+          updatedAt,
+          ci: (.commits.nodes[0].commit.statusCheckRollup.state // null),
+          recentComments: [.comments.nodes[] | select($since == "" or .createdAt > $since) | {author: .author.login, createdAt, body: (.body | .[0:300])}],
+          jayThreads: [.reviewThreads.nodes[] | select([.comments.nodes[].author.login] | any(. == $user)) | {isResolved, path, line, comments: [.comments.nodes[] | {author: .author.login, createdAt, body: (.body | .[0:300])}]}]
+        })
+      ],
+      authored: [.data.authoredPrs.nodes[] | map_pr],
+      direct: [.data.directPrs.nodes[] | select(not_bot) | map_pr],
+      team: [.data.teamPrs.nodes[] | select(not_bot) | select($since == "" or .createdAt > $since or .updatedAt > $since) | map_pr]
+    }'
+}
+
+cmd_inspect() {
+  [[ $# -ge 2 ]] || die "Usage: reviewbot.sh inspect <owner/repo> <pr_num> [--no-diff]"
+  local repo="$1"
+  local pr_num="$2"
+  shift 2
+
+  local no_diff=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --no-diff) no_diff=true; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "Unknown option for inspect: $1" ;;
+    esac
+  done
+
+  validate_repo "$repo"
+  validate_pr_num "$pr_num"
+
+  echo "=== METADATA ==="
+  gh pr view "$pr_num" -R "$repo" --json number,title,state,isDraft,author,baseRefName,headRefName,headRefOid,reviewDecision,additions,deletions,changedFiles,url,files,body,statusCheckRollup | jq '{
+    number,
+    title,
+    state,
+    isDraft,
+    author: .author.login,
+    baseRefName,
+    headRefName,
+    headRefOid,
+    reviewDecision,
+    diff: "+\(.additions)/-\(.deletions) (\(.changedFiles)f)",
+    url,
+    files: [.files[].path],
+    checks: [.statusCheckRollup[]? | {name: (.name // .context), status: (.status // .state), conclusion: (.conclusion // null)}],
+    body
+  }'
+
+  echo "=== REVIEWS ==="
+  gh api "repos/${repo}/pulls/${pr_num}/reviews" --jq '[.[] | {id, user: .user.login, state, submitted_at, body}]'
+
+  echo "=== REVIEW_COMMENTS ==="
+  gh api "repos/${repo}/pulls/${pr_num}/comments" --jq '[.[] | {id, in_reply_to_id, user: .user.login, path, line, side, created_at, body}]'
+
+  echo "=== ISSUE_COMMENTS ==="
+  gh api "repos/${repo}/issues/${pr_num}/comments" --jq '[.[] | {id, user: .user.login, created_at, body}]'
+
+  if [[ "$no_diff" == false ]]; then
+    echo "=== DIFF ==="
+    gh pr diff "$pr_num" -R "$repo"
+  fi
+}
+
+cmd_compare() {
+  [[ $# -eq 4 ]] || die "Usage: reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>"
+  local repo="$1"
+  local pr_num="$2"
+  local old_sha="$3"
+  local new_sha="$4"
+
+  validate_repo "$repo"
+  validate_pr_num "$pr_num"
+  validate_sha "$old_sha"
+  validate_sha "$new_sha"
+
+  echo "=== INCREMENTAL_COMPARE ==="
+  gh api "repos/${repo}/compare/${old_sha}...${new_sha}" --jq '{
+    ahead_by,
+    commits: [.commits[] | {sha: .sha[0:10], message: (.commit.message | split("\n")[0])}],
+    files: [.files[] | {filename, status, additions, deletions}]
+  }'
+
+  cmd_inspect "$repo" "$pr_num"
+}
+
+cmd_submit() {
+  [[ $# -eq 4 ]] || die "Usage: reviewbot.sh submit <owner/repo> <pr_num> <expected_head_sha> <payload.json>"
+  local repo="$1"
+  local pr_num="$2"
+  local expected_sha="$3"
+  local payload_file="$4"
+
+  validate_repo "$repo"
+  validate_pr_num "$pr_num"
+  validate_sha "$expected_sha"
+  [[ -f "$payload_file" ]] || die "Payload file not found: $payload_file"
+  jq empty "$payload_file" || die "Invalid JSON in $payload_file"
+
+  local pr_meta
+  pr_meta="$(gh pr view "$pr_num" -R "$repo" --json state,headRefOid,author)"
+  local state actual_sha pr_author event
+  state="$(jq -r '.state' <<< "$pr_meta")"
+  actual_sha="$(jq -r '.headRefOid' <<< "$pr_meta")"
+  pr_author="$(jq -r '.author.login // ""' <<< "$pr_meta")"
+  event="$(jq -r '.event // "COMMENT"' "$payload_file")"
+
+  if [[ "$state" != "OPEN" ]]; then
+    echo "PR_NOT_OPEN:${state}"
+    exit 1
+  fi
+  if [[ "$actual_sha" != "$expected_sha" ]]; then
+    echo "HEAD_CHANGED:${actual_sha}"
+    exit 1
+  fi
+  if [[ "$event" != "COMMENT" ]]; then
+    local viewer
+    viewer="$(gh api user --jq .login)"
+    if [[ "$pr_author" == "$viewer" ]]; then
+      echo "SELF_PR_COMMENT_ONLY:${event}"
+      exit 1
+    fi
+  fi
+
+  gh api "repos/${repo}/pulls/${pr_num}/reviews" --method POST --input "$payload_file" --jq "{pr: ${pr_num}, id, state, html_url}"
+}
+
+main() {
+  [[ $# -ge 1 ]] || { usage; exit 1; }
+  local subcommand="$1"
+  shift
+
+  case "$subcommand" in
+    poll) cmd_poll "$@" ;;
+    inspect) cmd_inspect "$@" ;;
+    compare) cmd_compare "$@" ;;
+    submit) cmd_submit "$@" ;;
+    -h|--help|help) usage ;;
+    *) die "Unknown subcommand: $subcommand" ;;
+  esac
+}
+
+main "$@"
