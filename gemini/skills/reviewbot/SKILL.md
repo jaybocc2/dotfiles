@@ -22,7 +22,7 @@ Activate `code-review-commons` and `pr-code-review` (plus `gh-cli` if needed). F
   - `inspect [--no-diff] <owner/repo> <pr_num> [pr_num2 ...]`
   - `file <owner/repo> <ref> <path> [path2 ...]`
   - `compare <owner/repo> <pr_num> <old_sha> <new_sha>`
-  - `submit <owner/repo> <pr_num> <expected_head_sha> <payload.json>`
+  - `submit [--allow-empty-comment] <owner/repo> <pr_num> <expected_head_sha> <payload.json>`
 
 > [!IMPORTANT]
 > **Allowed `run_command` prefixes only:** Every `run_command` call MUST be either `/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh ...` OR a standalone read-only `rg`/`fd`/`sg` command.
@@ -52,11 +52,11 @@ Save the returned `polledAt` timestamp and pass it as `--since <polledAt>` on su
 
 Apply triage filters before inspecting diffs:
 
-1. **Always review `authored` PRs** (your own open non-draft PRs), even if already approved by someone else; only skip an `authored` PR when `latestJayReviewOid == headRefOid` (already reviewed at the current head commit).
+1. **Always review `authored` PRs** (your own open non-draft PRs), even if already approved by someone else; only skip an `authored` PR when `latestJayReviewOid == headRefOid` or you already reviewed that exact `(PR, headRefOid)` in this session.
 2. **Skip drafts and bot authors** (`dependabot`, `devin-ai-integration[bot]` — already filtered by `poll`).
 3. **Skip low-risk non-authored PRs that are already approved** (`decision == "APPROVED"` and small/routine non-security diff).
-4. **Skip PRs already reviewed by `jaybocc2` at the current `headRefOid`**, unless new commits or thread replies arrived since Jay's last review.
-5. **Stacked PRs:** If a PR's prerequisite PR is not yet merged/deployed, diff against its actual `baseRefName`, post any findings or note the prerequisite hold, and add it to the watch list instead of approving prematurely.
+4. **Skip PRs already reviewed at the current `headRefOid`** (check both `latestJayReviewOid` / GitHub reviews and your in-session reviewed `(PR, headRefOid)` map, since clean high-risk and clean self-authored PRs are not posted to GitHub), unless new commits or thread replies arrived since the last review.
+5. **Stacked PRs:** If a PR's prerequisite PR is not yet merged/deployed, diff against its actual `baseRefName`. Only post to GitHub if there are actual code findings; otherwise note the prerequisite hold locally and add it to the watch list without commenting on GitHub.
 
 ## Phase 2 — Inspect Each Qualifying PR
 
@@ -70,7 +70,7 @@ Use `reviewbot.sh file <owner/repo> <headRefOid> <path> [path2 ...]` to read ful
 
 ### Auto-Approval Guardrails (Hard Stops)
 
-- **High-risk PRs (never auto-approve):** Never auto-approve high-risk PRs on initial review or on watcher ticks; review and post findings via `COMMENT` (or `REQUEST_CHANGES` for `[CRITICAL]` / hard blockers), and if clean, post `COMMENT` (`No issues found; holding approval for Jay's manual sign-off (high-risk change).\n\n_— Jay's personal reviewbot_`) — **never** `APPROVE`. High-risk includes:
+- **High-risk PRs (never auto-approve):** Never auto-approve high-risk PRs on initial review or on watcher ticks. If there are findings, post them via `COMMENT` (or `REQUEST_CHANGES` for `[CRITICAL]` / hard blockers). If a high-risk PR is **clean**, do **NOT** post an empty "holding approval" comment to GitHub — surface it locally under `### Needs Your Review / Input` instead. High-risk includes:
   - Secrets, credentials, KMS, IAM roles/policies/trust boundaries, OAuth/OIDC/RBAC, or auth/authz logic.
   - Production infrastructure & networking (`live/production/` Terraform, VPC/Tailscale/DNS/CDN/WAF/security groups, RDS/Aurora, S3 buckets/retention, EKS/cluster upgrades, destructive/stateful infra changes).
   - Database migrations (locking/triggers/publications/backfills) and data-mutating/deletion/retention/restore pipelines.
@@ -82,6 +82,20 @@ Use `reviewbot.sh file <owner/repo> <headRefOid> <path> [path2 ...]` to read ful
 
 ## Phase 3 — Post Review
 
+### No-Spam / No-Noop Policy
+
+`reviewbot.sh submit` blocks empty `COMMENT` reviews (`NOOP_EMPTY_COMMENT`) and duplicate `COMMENT` reviews on the same commit (`ALREADY_COMMENTED_AT_HEAD`).
+
+- **Post to GitHub ONLY when:**
+  1. You have **new inline code findings** (`comments` non-empty), OR
+  2. You are submitting **`APPROVE`** on a clean, CI-green, low/moderate-risk PR authored by someone else, OR
+  3. You are submitting **`REQUEST_CHANGES`** for `[CRITICAL]` / hard blockers, OR
+  4. You previously posted inline findings on a high-risk or self-authored PR and **all** of them are now resolved — post **one** concise `--allow-empty-comment` review (`All prior concerns addressed.\n\n_— Jay's personal reviewbot_`).
+- **NEVER post to GitHub** (report locally in `### Needs Your Review / Input` / `### Activity` only) for:
+  - Clean high-risk PRs waiting on Jay's manual sign-off
+  - Clean self-authored PRs (`author == jaybocc2`) with no findings
+  - Pending/failing CI status updates, stacked-PR holds without code findings, merge-from-main commits with no new findings, or partial fixes where prior threads remain open
+
 Write the review JSON payload (`commit_id`, `event`, `body`, `comments`) to `<scratch_dir>/review_<num>.json` via `write_file`, then atomically validate PR state + `headRefOid` and submit in one call:
 
 ```bash
@@ -92,11 +106,10 @@ Follow `pr-code-review` formatting (`MEDIUM`+ non-test findings plus useless/AI-
 
 Always disclose the personal reviewbot in the review `body`:
 
-- **Self-authored PR rule (`author == jaybocc2`):** GitHub forbids `APPROVE` and `REQUEST_CHANGES` on your own PRs, so **always** submit `event: "COMMENT"`. When clean, post `LGTM — no issues found.\n\n_— Jay's personal reviewbot_`; when issues exist, post inline `[CRITICAL]`/`[HIGH]`/`[MEDIUM]` comments with a concise 1-line body flagging any blockers.
-- **Clean high-risk PRs (never auto-approve):** Submit `event: "COMMENT"` with `No issues found; holding approval for Jay's manual sign-off (high-risk change).\n\n_— Jay's personal reviewbot_`.
+- **Self-authored PR rule (`author == jaybocc2`):** GitHub forbids `APPROVE` and `REQUEST_CHANGES` on your own PRs, so **always** submit `event: "COMMENT"`. Only post when there are inline findings (or `--allow-empty-comment` once all prior inline findings are resolved); never post clean no-op `"LGTM"` comments on your own PRs.
 - **Clean approval (low/moderate-risk others' PRs):** `LGTM\n\n_— Jay's personal reviewbot_` (or `LGTM — concerns addressed.\n\n_— Jay's personal reviewbot_` on re-review)
 - **Approval with non-blocking comments (low/moderate-risk others' PRs):** `approved w/ comments\n\n_— Jay's personal reviewbot_`
-- **Comment / holding approval:** single plain sentence (e.g., `_Automated review from Jay's personal reviewbot — watching and will approve once concerns are addressed._`)
+- **Inline findings (`COMMENT`):** concise 1-line summary of the findings + `_— Jay's personal reviewbot_`
 - **Request changes (`[CRITICAL]` / hard blockers on others' PRs):** single plain sentence + `_— Jay's personal reviewbot_`
 
 ## Phase 4 — Recurring 5-Minute Watcher Daemon
@@ -118,7 +131,7 @@ Process each tick concisely:
      ```bash
      /Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>
      ```
-     For **low/moderate-risk** PRs, approve once all concerns are resolved and CI passes (for `authored` PRs, post `event: "COMMENT"` with `LGTM — concerns addressed.\n\n_— Jay's personal reviewbot_` instead of `APPROVE`). For **high-risk** PRs, never auto-approve — post any follow-up `COMMENT` (or note that concerns are resolved and CI is green) and surface it under **Needs Your Review / Input**.
+     For **low/moderate-risk** PRs, approve once all concerns are resolved and CI passes (for `authored` PRs with prior inline findings now resolved, post **one** `event: "COMMENT"` via `--allow-empty-comment` with `All prior concerns addressed.\n\n_— Jay's personal reviewbot_`; never post no-op updates for clean commits or merge-from-main). For **high-risk** PRs, never auto-approve and never post `"Verified merge from main / CI green; holding approval"` noise when there were no prior findings — only post if there are new inline findings (or one `--allow-empty-comment` `"All prior concerns addressed."` confirmation if prior inline findings were resolved), and surface the PR locally under **Needs Your Review / Input**.
 2. **New PRs & Authored PRs:** Run Phases 1–3 on newly qualifying `direct`/`team` PRs and any `authored` PRs whose `headRefOid` changed past `latestJayReviewOid`; add any commented, blocked, pending-CI, or high-risk PRs to the watch list.
 
 ### Periodic Output Format

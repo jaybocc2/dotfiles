@@ -223,7 +223,9 @@
       "command(nl)",
       "command(/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh)",
       "command(TS=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo \"SESSION_START_UTC=$TS\"; /Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh poll --since \"$TS\")",
-      "mcp(notion/notion-list-pages)"
+      "mcp(notion/notion-list-pages)",
+      "mcp(pg-prod/analyze_db_health)",
+      "mcp(pg-prod/get_top_queries)"
     ]
   },
   "trustedWorkspaces": [

@@ -8,7 +8,7 @@ Usage:
   reviewbot.sh inspect [--no-diff] <owner/repo> <pr_num> [pr_num2 ...]
   reviewbot.sh file <owner/repo> <ref> <path> [path2 ...]
   reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>
-  reviewbot.sh submit <owner/repo> <pr_num> <expected_head_sha> <payload.json>
+  reviewbot.sh submit [--allow-empty-comment] <owner/repo> <pr_num> <expected_head_sha> <payload.json>
 EOF
 }
 
@@ -281,7 +281,13 @@ cmd_compare() {
 }
 
 cmd_submit() {
-  [[ $# -eq 4 ]] || die "Usage: reviewbot.sh submit <owner/repo> <pr_num> <expected_head_sha> <payload.json>"
+  local allow_empty_comment=false
+  if [[ "${1:-}" == "--allow-empty-comment" ]]; then
+    allow_empty_comment=true
+    shift
+  fi
+
+  [[ $# -eq 4 ]] || die "Usage: reviewbot.sh submit [--allow-empty-comment] <owner/repo> <pr_num> <expected_head_sha> <payload.json>"
   local repo="$1"
   local pr_num="$2"
   local expected_sha="$3"
@@ -293,13 +299,20 @@ cmd_submit() {
   [[ -f "$payload_file" ]] || die "Payload file not found: $payload_file"
   jq empty "$payload_file" || die "Invalid JSON in $payload_file"
 
-  local pr_meta
+  local event comment_count
+  event="$(jq -r '.event // "COMMENT"' "$payload_file")"
+  comment_count="$(jq -r '(.comments // []) | length' "$payload_file")"
+
+  if [[ "$event" == "COMMENT" && "$comment_count" -eq 0 && "$allow_empty_comment" == false ]]; then
+    echo "NOOP_EMPTY_COMMENT"
+    exit 1
+  fi
+
+  local pr_meta state actual_sha pr_author viewer
   pr_meta="$(gh pr view "$pr_num" -R "$repo" --json state,headRefOid,author)"
-  local state actual_sha pr_author event
   state="$(jq -r '.state' <<< "$pr_meta")"
   actual_sha="$(jq -r '.headRefOid' <<< "$pr_meta")"
   pr_author="$(jq -r '.author.login // ""' <<< "$pr_meta")"
-  event="$(jq -r '.event // "COMMENT"' "$payload_file")"
 
   if [[ "$state" != "OPEN" ]]; then
     echo "PR_NOT_OPEN:${state}"
@@ -309,13 +322,15 @@ cmd_submit() {
     echo "HEAD_CHANGED:${actual_sha}"
     exit 1
   fi
-  if [[ "$event" != "COMMENT" ]]; then
-    local viewer
-    viewer="$(gh api user --jq .login)"
-    if [[ "$pr_author" == "$viewer" ]]; then
-      echo "SELF_PR_COMMENT_ONLY:${event}"
-      exit 1
-    fi
+
+  viewer="$(gh api user --jq .login)"
+  if [[ "$event" != "COMMENT" && "$pr_author" == "$viewer" ]]; then
+    echo "SELF_PR_COMMENT_ONLY:${event}"
+    exit 1
+  fi
+  if [[ "$event" == "COMMENT" ]] && gh api "repos/${repo}/pulls/${pr_num}/reviews" | jq -e --arg viewer "$viewer" --arg sha "$expected_sha" 'any(.[]; .user.login == $viewer and .commit_id == $sha and .state == "COMMENTED")' >/dev/null; then
+    echo "ALREADY_COMMENTED_AT_HEAD:${expected_sha}"
+    exit 1
   fi
 
   gh api "repos/${repo}/pulls/${pr_num}/reviews" --method POST --input "$payload_file" --jq "{pr: ${pr_num}, id, state, html_url}"
