@@ -222,7 +222,8 @@
       "command(base64)",
       "command(nl)",
       "command(/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh)",
-      "command(TS=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo \"SESSION_START_UTC=$TS\"; /Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh poll --since \"$TS\")"
+      "command(TS=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo \"SESSION_START_UTC=$TS\"; /Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh poll --since \"$TS\")",
+      "mcp(notion/notion-list-pages)"
     ]
   },
   "trustedWorkspaces": [

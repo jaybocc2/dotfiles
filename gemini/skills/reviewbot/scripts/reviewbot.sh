@@ -5,7 +5,8 @@ usage() {
   cat <<'EOF'
 Usage:
   reviewbot.sh poll [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601|now] [--watch num1,num2,...]
-  reviewbot.sh inspect <owner/repo> <pr_num> [pr_num2 ...] [--no-diff]
+  reviewbot.sh inspect [--no-diff] <owner/repo> <pr_num> [pr_num2 ...]
+  reviewbot.sh file <owner/repo> <ref> <path> [path2 ...]
   reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>
   reviewbot.sh submit <owner/repo> <pr_num> <expected_head_sha> <payload.json>
 EOF
@@ -26,6 +27,10 @@ validate_pr_num() {
 
 validate_sha() {
   [[ "$1" =~ ^[0-9A-Za-z._-]+$ ]] || die "Invalid SHA/ref: $1"
+}
+
+validate_ref() {
+  [[ "$1" =~ ^[0-9A-Za-z._/-]+$ && "$1" != *..* ]] || die "Invalid ref: $1"
 }
 
 cmd_poll() {
@@ -163,13 +168,8 @@ ${watch_fragment}"
 }
 
 cmd_inspect() {
-  [[ $# -ge 2 ]] || die "Usage: reviewbot.sh inspect <owner/repo> <pr_num> [pr_num2 ...] [--no-diff]"
-  local repo="$1"
-  shift
-
-  validate_repo "$repo"
-
   local no_diff=false
+  local repo=""
   local pr_nums=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -177,14 +177,19 @@ cmd_inspect() {
       -h|--help) usage; exit 0 ;;
       -*) die "Unknown option for inspect: $1" ;;
       *)
-        validate_pr_num "$1"
-        pr_nums+=("$1")
+        if [[ -z "$repo" ]]; then
+          repo="$1"
+        else
+          validate_pr_num "$1"
+          pr_nums+=("$1")
+        fi
         shift
         ;;
     esac
   done
 
-  [[ ${#pr_nums[@]} -gt 0 ]] || die "Usage: reviewbot.sh inspect <owner/repo> <pr_num> [pr_num2 ...] [--no-diff]"
+  [[ -n "$repo" && ${#pr_nums[@]} -gt 0 ]] || die "Usage: reviewbot.sh inspect [--no-diff] <owner/repo> <pr_num> [pr_num2 ...]"
+  validate_repo "$repo"
 
   local pr_num
   for pr_num in "${pr_nums[@]}"; do
@@ -220,6 +225,28 @@ cmd_inspect() {
       echo "=== DIFF ==="
       gh pr diff "$pr_num" -R "$repo"
     fi
+  done
+}
+
+cmd_file() {
+  [[ $# -ge 3 ]] || die "Usage: reviewbot.sh file <owner/repo> <ref> <path> [path2 ...]"
+  local repo="$1"
+  local ref="$2"
+  shift 2
+
+  validate_repo "$repo"
+  validate_ref "$ref"
+
+  local encoded_ref
+  encoded_ref="$(jq -rn --arg v "$ref" '$v|@uri')"
+
+  local path
+  for path in "$@"; do
+    path="${path#/}"
+    [[ -n "$path" && "$path" != *..* ]] || die "Invalid file path: $path"
+    echo "=== FILE: ${path} @ ${ref} ==="
+    gh api -H "Accept: application/vnd.github.raw" "repos/${repo}/contents/${path}?ref=${encoded_ref}"
+    echo
   done
 }
 
@@ -294,6 +321,7 @@ main() {
   case "$subcommand" in
     poll) cmd_poll "$@" ;;
     inspect) cmd_inspect "$@" ;;
+    file) cmd_file "$@" ;;
     compare) cmd_compare "$@" ;;
     submit) cmd_submit "$@" ;;
     -h|--help|help) usage ;;

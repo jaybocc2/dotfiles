@@ -19,12 +19,15 @@ Activate `code-review-commons` and `pr-code-review` (plus `gh-cli` if needed). F
 
 - **Helper script:** `/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh`
   - `poll [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601|now] [--watch num1,num2,...]`
-  - `inspect <owner/repo> <pr_num> [pr_num2 ...] [--no-diff]`
+  - `inspect [--no-diff] <owner/repo> <pr_num> [pr_num2 ...]`
+  - `file <owner/repo> <ref> <path> [path2 ...]`
   - `compare <owner/repo> <pr_num> <old_sha> <new_sha>`
   - `submit <owner/repo> <pr_num> <expected_head_sha> <payload.json>`
 
 > [!IMPORTANT]
-> **Every `run_command` call MUST start directly with `/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh`** — NEVER prepend `VAR=$(...)`, `date`, `echo`, `for`, `if`, or `&&` chains. Anything before the script path breaks the `settings.json` prefix allowlist and forces manual permission prompts.
+> **Allowed `run_command` prefixes only:** Every `run_command` call MUST be either `/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh ...` OR a standalone read-only `rg`/`fd`/`sg` command.
+> - **NEVER** run `git` / `git -C ...` / `git fetch`, shell chains (`;`, `&&`, `|| true`), `VAR=$(...)`, `date`, `echo`, `for`, or `if` in `run_command`.
+> - To read full remote file contents at a PR's commit SHA (`headRefOid`) or branch, use `reviewbot.sh file <owner/repo> <headRefOid> <path> [path2 ...]` — never `git fetch` into `/Users/jaybendon/repos/work/main.monaco`, and never probe other repo paths (`~/monaco`, etc.).
 
 ## Configuration Defaults
 
@@ -63,7 +66,7 @@ Fetch metadata, CI checks, all reviews, all inline/issue comments (including `pa
 /Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh inspect <owner/repo> <pr_num1> [pr_num2 ...]
 ```
 
-Use read-only tools (`read_file`, `rg`, `fd`, `sg`) in `/Users/jaybendon/repos/work/main.monaco` when checking surrounding callers or dependency cycles; default to static review only (no linters, test suites, `kustomize`, or live MCPs). Apply all `code-review-commons` checks (Terraform module cycles, Python import cycles / `tach.toml`, AI slop / `try/except ImportError` / pointless casting & `isinstance` trees on owned types / "make test pass" hacks, useless tests, DRY with env & migration exceptions, security & platform/DB guardrails).
+Use `reviewbot.sh file <owner/repo> <headRefOid> <path> [path2 ...]` to read full PR file contents (never `git fetch`), and use read-only tools (`read_file`, `rg`, `fd`, `sg`) in `/Users/jaybendon/repos/work/main.monaco` when checking surrounding callers or dependency cycles; default to static review only (no linters, test suites, `kustomize`, or live MCPs). Apply all `code-review-commons` checks (Terraform module cycles, Python import cycles / `tach.toml`, AI slop / `try/except ImportError` / pointless casting & `isinstance` trees on owned types / "make test pass" hacks, useless tests, DRY with env & migration exceptions, security & platform/DB guardrails).
 
 ### Auto-Approval Guardrails (Hard Stops)
 
