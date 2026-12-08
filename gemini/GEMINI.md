@@ -1,7 +1,9 @@
 
 # Use Tools available
-use mcp_context7_query-docs to query for api documentation
-use mcp_astgrep for abstract syntax tree dumps and efficient structured code search
+- use `mcp_context7_query-docs` (and `mcp_context7_resolve-library-id`) to query for API documentation.
+- use `sg` (`ast-grep`) CLI for AST/structural code search, `rg` for text search, `fd` for file discovery, and `jq` / `yq` for filtering JSON/YAML outputs.
+- do not write or run ad-hoc `python3` scripts or one-liners for file search, text processing, or JSON/log filtering when `read_file`, `rg`, `fd`, `sg`, or `jq` can do the job.
+- when querying MCP tools (Datadog, Linear, Notion, Retool), scope queries tightly (narrow time ranges, targeted filters, explicit limits) to avoid oversized payloads spilling to raw output files.
 
 # Git operations
 never rebase or ammend commits. only merge origin/main and make new commits in monaco repos.
@@ -18,5 +20,10 @@ never rebase or ammend commits. only merge origin/main and make new commits in m
 - single PR's should strive to be around 400 lines added maximum.  Any more than that is cognitively unreviewable.
 
 # code-review
-- if a review is requested to be posted to github it will strictly adhere to the inline review structure with explicit line anchors, severity tags, and concrete suggestion blocks. It will not summarize the PR it self as the author does not need a summary of their own PR
-- code review should not usually require the executing of lint or build or test tools as this is all automatically validated via CI.
+- default to static review only: do not run lint, build, test tools, `kustomize`, ad-hoc Python scripts, or live MCP queries just to review code (CI validates build/lint/tests).
+- always diff against the PR's actual base branch (`baseRefName`), not `origin/main` blindly.
+- when posting a review to github: use inline comments with explicit line anchors, severity tags, and `suggestion` blocks capped at 10 lines; default to `MEDIUM`+ non-test findings; never summarize the PR or use excessive bolding/headers; use `"approved w/ comments"` when approving with non-blocking feedback.
+- always check for dependency/import cycles (Terraform modules and Python imports), AI slop / excessively defensive code (`try/except ImportError`, pointless casting/`isinstance` trees on owned internal types, useless tests), and secrets hygiene (never generate passwords in Terraform state; never hardcode secrets in git).
+- do not flag intentional DRY duplication across environments (`dev`/`staging`/`prod`) or between Alembic migrations and ORM models.
+- never approve storing production credentials, API keys, or secrets (or credentials granting access to production projects/resources) in development, staging, or other non-production environments; flag as [CRITICAL] and request changes, and never auto-approve new non-prod secrets/keys without confirming the key is unique and scoped strictly to that non-production environment.
+- always read all existing PR review comments and threads (including security/review bots like Parameter Sentinel and Devin) before approving a PR.

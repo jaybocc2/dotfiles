@@ -1,0 +1,65 @@
+---
+name: pr-code-review
+description: Reviews the code changes in your pull request
+---
+<CONTEXT>
+    **GitHub Repository & PR**: Use `gh` CLI (see `gh-cli` skill if needed).
+    **Pull Request Metadata**: `gh pr view <num> --json number,title,body,baseRefName,headRefName,headRefOid,state,reviewDecision,reviews,comments,statusCheckRollup,url`
+    **Existing Reviews & Threads**: Read all existing PR review comments and threads (including security/review bots like Parameter Sentinel and Devin) via `gh api repos/<owner>/<repo>/pulls/<num>/comments` and `gh api repos/<owner>/<repo>/pulls/<num>/reviews` before deciding whether to approve.
+    **Code Changes**: Retrieve the PR diff via `gh pr diff <num>` (scoped to the PR's `baseRefName`).
+</CONTEXT>
+
+<PROTOCOL>
+Activate the `code-review-commons` skill for persona, mindset, checklist, constraints, and severity guidelines. Then submit the review using the rules in `<SUBMIT_REVIEW>`.
+</PROTOCOL>
+
+<SUBMIT_REVIEW>
+**Filtering & Scope**
+
+- By default when posting to GitHub, post **`MEDIUM` and above** issues only and exclude stylistic test-file comments (still include `[MEDIUM]`+ useless/AI-slop test findings), unless the user specifies a different threshold (e.g., `HIGH` only).
+- **Line Accuracy:** Ensure comments and suggestions align with the exact `path`, `line` (and `start_line` for multi-line), `side` (`"RIGHT"` for added/modified lines, `"LEFT"` for deleted lines), and indentation of the diff.
+
+**Inline Comment Formatting**
+
+- With a code suggestion (only when **10 lines or fewer**):
+
+  ````markdown
+  [{{SEVERITY}}] {{COMMENT_TEXT}}
+
+  ```suggestion
+  {{CODE_SUGGESTION}}
+  ```
+  ````
+
+- Without a code suggestion (or when the fix exceeds 10 lines — describe the fix concisely in prose instead):
+
+  ````markdown
+  [{{SEVERITY}}] {{COMMENT_TEXT}}
+  ````
+
+- Label optional or defensive guardrails explicitly as non-blocking (e.g., `[MEDIUM] (non-blocking) ...`).
+- Verify every posted `suggestion` block contains the complete intended change (no truncated one-liners).
+
+**Top-Level Review Body**
+
+- **Never** summarize or describe the PR (no `## 📋 Review Summary`, no `## 🔍 General Feedback`, no excessive bolding or oversized headers).
+- Approving with non-blocking comments: `"approved w/ comments"` (or 1-2 plain sentences max).
+- Approving with no comments: empty body or `"LGTM"`.
+- Requesting changes or commenting without approval: empty body or a single plain sentence; let inline comments carry the feedback.
+
+**Submitting the Review (`gh api`)**
+
+Submit via `gh api repos/<owner>/<repo>/pulls/<num>/reviews --method POST --input <payload.json>` with `commit_id` (`headRefOid`), `event`, `body`, and `comments`.
+
+Select `event` based on findings:
+- `REQUEST_CHANGES`: Mandatory for `[CRITICAL]` issues (including production credentials/keys in non-prod) and blocking `[HIGH]` issues when requesting changes.
+- `APPROVE`: When clean or only non-blocking feedback remains, after confirming all existing reviewer/bot threads are addressed or benign.
+- `COMMENT`: When leaving feedback without approving or requesting changes, or when explicitly requested by the user.
+
+**Autonomous / Batch / Watcher Mode**
+
+When reviewing tagged/team PRs in batch or watching PRs:
+- Skip low-risk PRs that are already approved.
+- Note concisely in the review body that the review is from Jay's personal reviewbot.
+- When watching reviewed PRs, check new commits and thread replies and approve once blocking concerns are resolved and CI checks pass.
+</SUBMIT_REVIEW>
