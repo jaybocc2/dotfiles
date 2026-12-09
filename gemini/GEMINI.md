@@ -15,13 +15,12 @@ never rebase or ammend commits. only merge origin/main and make new commits in m
 - break down commits by units of work
 - commits should be broken down into logical parts
 - do not group unrelated changes into a single commit
-- do not comment code.
-- code should be self documenting.
+- default to no comments (code should be self-documenting); add concise *why*-comments only for non-obvious platform/environment constraints, workarounds, or rationale the code cannot convey.
 - use clear naming, descriptive variables.
 - code should prioritize readability
 - code should be concise, but not obfuscated.
 - single PR's should strive to be around 400 lines added maximum.  Any more than that is cognitively unreviewable.
-- avoid excessively defensive code and silent-skip fallbacks (speculative runtime privilege probes, redundant existence guards for objects guaranteed by earlier migrations, cargo-culted checks from prior files, `try/except ImportError`, pointless casting/`isinstance` on owned internal types); assume DB migrations run as DB owner and fail loudly instead.
+- avoid excessively defensive code and silent-skip fallbacks (speculative runtime privilege probes, redundant existence guards for objects guaranteed by earlier migrations, cargo-culted checks from prior files, `try/except ImportError`, pointless casting/`isinstance` on owned internal types); assume DB migrations run as DB owner and fail loudly instead — except for known managed-engine restrictions (e.g. Lakebase `databricks_superuser` lacking `PGC_SUSET` / native replication), which should be gated explicitly (e.g. `is_lakebase()`) with a brief *why* comment rather than runtime privilege probes.
 
 # code-review
 - default to static review only: do not run lint, build, test tools, `kustomize`, ad-hoc Python scripts, or live MCP queries just to review code (CI validates build/lint/tests).

@@ -113,6 +113,9 @@ ${watch_block}
   directPrs: search(query: \"is:open is:pr org:${org} user-review-requested:${user} draft:false\", type: ISSUE, first: 30) {
     nodes { ...prSummary }
   }
+  assignedPrs: search(query: \"is:open is:pr org:${org} assignee:${user} draft:false\", type: ISSUE, first: 30) {
+    nodes { ...prSummary }
+  }
   teamPrs: search(query: \"is:open is:pr org:${org} team-review-requested:${team} draft:false\", type: ISSUE, first: 50) {
     nodes { ...prSummary }
   }
@@ -171,6 +174,7 @@ ${watch_fragment}"
       ],
       authored: [.data.authoredPrs.nodes[] | map_pr],
       direct: [.data.directPrs.nodes[] | select(not_bot) | map_pr],
+      assigned: [.data.assignedPrs.nodes[] | select(not_bot) | select(.author.login != $user) | map_pr],
       team: [.data.teamPrs.nodes[] | select(not_bot) | select($since == "" or .createdAt > $since or .updatedAt > $since) | map_pr]
     }'
 }
@@ -203,12 +207,13 @@ cmd_inspect() {
   for pr_num in "${pr_nums[@]}"; do
     echo "########## PR #${pr_num} (${repo}) ##########"
     echo "=== METADATA ==="
-    gh pr view "$pr_num" -R "$repo" --json number,title,state,isDraft,author,baseRefName,headRefName,headRefOid,reviewDecision,additions,deletions,changedFiles,url,files,body,statusCheckRollup | jq '{
+    gh pr view "$pr_num" -R "$repo" --json number,title,state,isDraft,author,assignees,baseRefName,headRefName,headRefOid,reviewDecision,additions,deletions,changedFiles,url,files,body,statusCheckRollup | jq '{
       number,
       title,
       state,
       isDraft,
       author: .author.login,
+      assignees: [.assignees[].login],
       baseRefName,
       headRefName,
       headRefOid,

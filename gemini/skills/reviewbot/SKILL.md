@@ -2,8 +2,9 @@
 name: reviewbot
 description: >-
   Autonomous GitHub PR reviewbot that discovers Jay's own open PRs
-  (author:jaybocc2) and PRs requesting review from Jay (jaybocc2) or
-  monacoinc/cloud-platform, reviews them using code-review-commons and
+  (author:jaybocc2) and PRs requesting review from or assigned to Jay
+  (jaybocc2 / assignee:jaybocc2) or monacoinc/cloud-platform, reviews them using
+  code-review-commons and
   pr-code-review standards, posts concise inline reviews disclosed as Jay's
   personal reviewbot, and runs a 5-minute watcher daemon to approve (or
   comment on self-authored) PRs once concerns and CI checks are resolved. Use
@@ -48,7 +49,7 @@ Run one batched discovery call (plus any PR numbers explicitly added by the user
 /Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh poll --since now
 ```
 
-Save the returned `polledAt` timestamp and pass it as `--since <polledAt>` on subsequent watcher ticks. (Omit `--since` on the first pass only if the user explicitly asks to clear the full existing team backlog. `poll` returns `authored` — all open non-draft PRs authored by `jaybocc2` in `org:monacoinc`, never filtered by `--since` — alongside `watched`, `direct`, and `team`.)
+Save the returned `polledAt` timestamp and pass it as `--since <polledAt>` on subsequent watcher ticks. (Omit `--since` on the first pass only if the user explicitly asks to clear the full existing team backlog. `poll` returns `authored` — all open non-draft PRs authored by `jaybocc2` in `org:monacoinc`, never filtered by `--since` — alongside `watched`, `direct`, `assigned`, and `team`.)
 
 Apply triage filters before inspecting diffs:
 
@@ -132,7 +133,7 @@ Process each tick concisely:
      /Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>
      ```
      For **low/moderate-risk** PRs, approve once all concerns are resolved and CI passes (for `authored` PRs with prior inline findings now resolved, post **one** `event: "COMMENT"` via `--allow-empty-comment` with `All prior concerns addressed.\n\n_— Jay's personal reviewbot_`; never post no-op updates for clean commits or merge-from-main). For **high-risk** PRs, never auto-approve and never post `"Verified merge from main / CI green; holding approval"` noise when there were no prior findings — only post if there are new inline findings (or one `--allow-empty-comment` `"All prior concerns addressed."` confirmation if prior inline findings were resolved), and surface the PR locally under **Needs Your Review / Input**.
-2. **New PRs & Authored PRs:** Run Phases 1–3 on newly qualifying `direct`/`team` PRs and any `authored` PRs whose `headRefOid` changed past `latestJayReviewOid`; add any commented, blocked, pending-CI, or high-risk PRs to the watch list.
+2. **New PRs & Authored PRs:** Run Phases 1–3 on newly qualifying `direct`/`assigned`/`team` PRs and any `authored` PRs whose `headRefOid` changed past `latestJayReviewOid`; add any commented, blocked, pending-CI, or high-risk PRs to the watch list.
 
 ### Periodic Output Format
 
