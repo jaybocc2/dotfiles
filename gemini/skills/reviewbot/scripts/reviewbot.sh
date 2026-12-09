@@ -134,6 +134,7 @@ fragment prSummary on PullRequest {
   additions
   deletions
   changedFiles
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   reviews(last: 10) { nodes { author { login } state commit { oid } } }
 }
 ${watch_fragment}"
@@ -150,6 +151,7 @@ ${watch_fragment}"
       base: .baseRefName,
       headRefOid,
       decision: .reviewDecision,
+      ci: (.commits.nodes[0].commit.statusCheckRollup.state // null),
       diff: "+\(.additions)/-\(.deletions) (\(.changedFiles)f)",
       jayReviewed: ([.reviews.nodes[] | select(.author.login == $user)] | length > 0),
       latestJayReviewOid: ([.reviews.nodes[] | select(.author.login == $user) | .commit.oid] | last // null),

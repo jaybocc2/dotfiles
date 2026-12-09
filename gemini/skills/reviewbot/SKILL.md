@@ -137,17 +137,24 @@ Process each tick concisely:
 
 ### Periodic Output Format
 
-Always isolate PRs waiting on Jay at the top of every tick report (even when nothing changed on the tick, so Jay never has to scroll back):
+Always separate **others' PRs needing your review/sign-off** from **your own open PRs** at the top of every tick report (even when nothing changed on the tick, so Jay never has to scroll back; omit either section when empty):
 
-- **What belongs in `### Needs Your Review / Input`:**
+- **What belongs in `### Needs Your Review / Input` (others' PRs only, `author != jaybocc2`):**
   - High-risk PRs ready for manual sign-off (clean + CI green, or clean pending Jay's eyes)
   - PRs blocked on a human judgment call (unverified non-prod secrets/keys, author pushing back or asking a design question, unresolved `[CRITICAL]`/`[HIGH]` concerns needing Jay's call)
-  - Jay's own (`authored`) PRs that have unresolved `[CRITICAL]`/`[HIGH]`/`[MEDIUM]` findings to address
-- **Format when >= 1 PR needs Jay's review/input:**
+- **What belongs in `### Your Open PRs` (your own PRs only, `author == jaybocc2`):**
+  - Every open non-draft PR you authored, grouped/labeled clearly by what it needs next:
+    - Your own changes: `<N> open findings to address` / failing CI / merge conflicts
+    - External review: `Clean — awaiting external approval` (check `decision`)
+    - Ready to merge: `Approved — ready to merge`
+- **Format when either top section is non-empty (or activity occurred):**
 
   ```markdown
   ### Needs Your Review / Input
   - [#<num>](<url>) — <short title> (<author>) · **<action/reason>** · CI: <status>
+
+  ### Your Open PRs
+  - [#<num>](<url>) — <short title> · **<needs changes / awaiting external approval / ready to merge>** · CI: <status>
 
   ### Activity (Tick <N> · <UTC>)
   - <compact bullet per new review, approval, CI transition, or merged/dropped PR; or "No new activity.">
@@ -155,5 +162,5 @@ Always isolate PRs waiting on Jay at the top of every tick report (even when not
   Watching: <N> PRs
   ```
 
-- **Format when 0 PRs need Jay's input and nothing changed:**
+- **Format when both `Needs Your Review / Input` and `Your Open PRs` are empty and nothing changed:**
   `Tick <N> (<UTC>): no changes; 0 PRs waiting on your input (watching <M> PRs).`
