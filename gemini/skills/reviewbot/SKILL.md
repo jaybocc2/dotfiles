@@ -6,9 +6,9 @@ description: >-
   (jaybocc2 / assignee:jaybocc2) or monacoinc/cloud-platform, reviews them using
   code-review-commons and
   pr-code-review standards, posts concise inline reviews disclosed as Jay's
-  personal reviewbot, and runs a 5-minute watcher daemon to approve (or
-  comment on self-authored) PRs once concerns and CI checks are resolved. Use
-  when the user invokes /reviewbot or asks to watch/review their PR review
+  personal reviewbot, and runs a zero-token background bash watcher to approve
+  (or comment on self-authored) PRs once concerns and CI checks are resolved.
+  Use when the user invokes /reviewbot or asks to watch/review their PR review
   queue autonomously.
 ---
 
@@ -19,7 +19,8 @@ description: >-
 Activate `code-review-commons` and `pr-code-review` (plus `gh-cli` if needed). Follow their review checklists, severity calibration, inline comment formatting, and static-review-only rules. Use the batched helper script below for all GitHub operations to minimize tool calls, keep output compact, and match a single stable command prefix:
 
 - **Helper script:** `/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh`
-  - `poll [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601|now] [--watch num1,num2,...]`
+  - `poll [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601|now] [--watch num1,num2,...] [--save-state FILE]`
+  - `wait [--interval SEC] --state FILE [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601|now] [--watch num1,num2,...]`
   - `inspect [--no-diff] <owner/repo> <pr_num> [pr_num2 ...]`
   - `file <owner/repo> <ref> <path> [path2 ...]`
   - `compare <owner/repo> <pr_num> <old_sha> <new_sha>`
@@ -38,15 +39,16 @@ Override any default when the user specifies otherwise:
 - **Team:** `monacoinc/cloud-platform`
 - **Org:** `monacoinc`
 - **Local repo (read-only static context):** `/Users/jaybendon/repos/work/main.monaco`
-- **Poll interval:** `*/5 * * * *` via `schedule` with `IsDaemon: true` (skip scheduling if the user asks for a single pass)
+- **Poll interval:** `60` seconds (1 minute) via background `reviewbot.sh wait` (0 LLM tokens while idle — do NOT use `schedule` cron; skip launching `wait` if the user asks for a single pass)
+- **State file:** `<scratch_dir>/reviewbot_state.json`
 - **Session start UTC timestamp:** Read `polledAt` from the initial `reviewbot.sh poll` JSON output (or pass `--since now` to start scoping team PRs from the current moment) — never call `date` in shell.
 
 ## Phase 1 — Discover & Triage PR Queue
 
-Run one batched discovery call (plus any PR numbers explicitly added by the user):
+Run one batched discovery call (plus any PR numbers explicitly added by the user), saving the initial baseline state:
 
 ```bash
-/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh poll --since now
+/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh poll --since now --save-state <scratch_dir>/reviewbot_state.json
 ```
 
 Save the returned `polledAt` timestamp and pass it as `--since <polledAt>` on subsequent watcher ticks. (Omit `--since` on the first pass only if the user explicitly asks to clear the full existing team backlog. `poll` returns `authored` — all open non-draft PRs authored by `jaybocc2` in `org:monacoinc`, never filtered by `--since` — alongside `watched`, `direct`, `assigned`, and `team`.)
@@ -59,15 +61,19 @@ Apply triage filters before inspecting diffs:
 4. **Skip PRs already reviewed at the current `headRefOid`** (check both `latestJayReviewOid` / GitHub reviews and your in-session reviewed `(PR, headRefOid)` map, since clean high-risk and clean self-authored PRs are not posted to GitHub), unless new commits or thread replies arrived since the last review.
 5. **Stacked PRs:** If a PR's prerequisite PR is not yet merged/deployed, diff against its actual `baseRefName`. Only post to GitHub if there are actual code findings; otherwise note the prerequisite hold locally and add it to the watch list without commenting on GitHub.
 
-## Phase 2 — Inspect Each Qualifying PR
+## Phase 2 — Subagent-Isolated Inspection & Review
 
-Fetch metadata, CI checks, all reviews, all inline/issue comments (including `parameterai[bot]` / Parameter Sentinel and `devin-ai-integration[bot]`), and the diff for one or more PRs in a single call (no shell `for` loops):
+**NEVER run `reviewbot.sh inspect`, `compare`, or `file` directly in the watcher coordinator conversation** — loading PR diffs into the long-lived watcher context balloons prompt size and burns quota on every wakeup.
 
-```bash
-/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh inspect <owner/repo> <pr_num1> [pr_num2 ...]
-```
+Instead, spawn one subagent per qualifying PR in parallel via `invoke_subagent` (`TypeName: "self"`, `Role: "PR #<num> Reviewer"`, `Model: "inherit"`). Give each subagent:
+- `<owner/repo>`, `<pr_num>`, `<headRefOid>` (plus `<old_sha>` if re-reviewing via `compare`), and `<scratch_dir>/review_<num>.json`
+- Instructions to:
+  1. Inspect the PR via `reviewbot.sh inspect <owner/repo> <pr_num>` (or `reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>` on re-reviews) and `reviewbot.sh file` / read-only `rg`/`fd`/`sg` in `/Users/jaybendon/repos/work/main.monaco` as needed (static review only — no linters, test suites, `kustomize`, or live MCPs).
+  2. Read **all** existing reviews, inline comments, issue comments, and bot threads (`parameterai[bot]`, `devin-ai-integration[bot]`), and apply all `code-review-commons` checks (Terraform module cycles, Python import cycles / `tach.toml`, AI slop / `try/except ImportError` / pointless casting & `isinstance` trees on owned types / runtime privilege probes with silent skips / "make test pass" hacks, useless tests, DRY with env & migration exceptions, security & platform/DB guardrails) and the **Auto-Approval Guardrails** + **Phase 3 No-Spam / Submit rules** below.
+  3. Submit via `reviewbot.sh submit` only when allowed by the No-Spam policy.
+  4. Return **ONLY** a compact 3-line summary (`verdict`: `APPROVED` | `COMMENTED` | `CHANGES_REQUESTED` | `CLEAN_HELD` | `SKIPPED`, `needs_jay_input`: `true`/`false` + 1-line reason, and a 1–2 sentence summary + review URL if posted).
 
-Use `reviewbot.sh file <owner/repo> <headRefOid> <path> [path2 ...]` to read full PR file contents (never `git fetch`), and use read-only tools (`read_file`, `rg`, `fd`, `sg`) in `/Users/jaybendon/repos/work/main.monaco` when checking surrounding callers or dependency cycles; default to static review only (no linters, test suites, `kustomize`, or live MCPs). Apply all `code-review-commons` checks (Terraform module cycles, Python import cycles / `tach.toml`, AI slop / `try/except ImportError` / pointless casting & `isinstance` trees on owned types / "make test pass" hacks, useless tests, DRY with env & migration exceptions, security & platform/DB guardrails).
+Keep the coordinator's state limited to compact per-PR status maps (`(PR, headRefOid)` reviewed, watch list, and open findings count).
 
 ### Auto-Approval Guardrails (Hard Stops)
 
@@ -113,31 +119,28 @@ Always disclose the personal reviewbot in the review `body`:
 - **Inline findings (`COMMENT`):** concise 1-line summary of the findings + `_— Jay's personal reviewbot_`
 - **Request changes (`[CRITICAL]` / hard blockers on others' PRs):** single plain sentence + `_— Jay's personal reviewbot_`
 
-## Phase 4 — Recurring 5-Minute Watcher Daemon
+## Phase 4 — Zero-Token Background Bash Watcher
 
-Unless the user requested a one-shot run, start one `schedule` task (`CronExpression: "*/5 * * * *"`, `IsDaemon: true`). Maintain a single active watcher schedule — if the user adds PRs or updates rules mid-session, kill the old schedule with `manage_task` before creating the replacement.
+Unless the user requested a one-shot run, **do NOT use `schedule` cron** (periodic LLM wakeups re-send the full conversation on cold prompt caches and waste quota on quiet ticks). Instead, run `reviewbot.sh wait` as a background bash task that polls GitHub in pure bash (0 LLM tokens) and exits **only** when an actionable change is detected:
 
-On each tick, run one combined poll call:
+- Launch with `run_command` (`WaitMsBeforeAsync: 500`, `IsDaemon: false`, and **omit `NotificationTimeoutSeconds`**), then end your turn with no more tool calls so Antigravity wakes you reactively when the command finishes:
+  ```bash
+  /Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh wait --interval 60 --state <scratch_dir>/reviewbot_state.json --since <polledAt> --watch <num1,num2,...>
+  ```
+- Maintain a single active `wait` task — if the user adds PRs or changes rules mid-session, kill the old task with `manage_task` before starting the replacement.
 
-```bash
-/Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh poll --since <session_start_utc> --watch <num1,num2,...>
-```
-
-Process each tick concisely:
+When `reviewbot.sh wait` exits with new poll JSON:
 
 1. **Watched PRs** (commented, blocked, pending-CI, high-risk, or waiting on a prerequisite):
    - Drop from the watch list once `CLOSED`, `MERGED`, or `APPROVED` by `jaybocc2` (and not reversed).
-   - If a **low/moderate-risk** PR was held solely for pending CI and `ci` is now green with no new commits/findings, submit `APPROVE`.
-   - If new commits or replies arrived, inspect the incremental diff and full updated context in one call:
-     ```bash
-     /Users/jaybendon/.gemini/skills/reviewbot/scripts/reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>
-     ```
-     For **low/moderate-risk** PRs, approve once all concerns are resolved and CI passes (for `authored` PRs with prior inline findings now resolved, post **one** `event: "COMMENT"` via `--allow-empty-comment` with `All prior concerns addressed.\n\n_— Jay's personal reviewbot_`; never post no-op updates for clean commits or merge-from-main). For **high-risk** PRs, never auto-approve and never post `"Verified merge from main / CI green; holding approval"` noise when there were no prior findings — only post if there are new inline findings (or one `--allow-empty-comment` `"All prior concerns addressed."` confirmation if prior inline findings were resolved), and surface the PR locally under **Needs Your Review / Input**.
-2. **New PRs & Authored PRs:** Run Phases 1–3 on newly qualifying `direct`/`assigned`/`team` PRs and any `authored` PRs whose `headRefOid` changed past `latestJayReviewOid`; add any commented, blocked, pending-CI, or high-risk PRs to the watch list.
+   - If a **low/moderate-risk** PR was held solely for pending CI and `ci` is now `SUCCESS` with the same `headRefOid` and no new comments/reviews, handle it directly in the coordinator (submit `APPROVE` via `write_file` + `reviewbot.sh submit` without spawning a subagent).
+   - If `headRefOid` changed or new non-Jay comments/replies arrived, dispatch a fresh Phase 2 subagent (`invoke_subagent`) passing `old_sha` and `new_sha` so it inspects via `reviewbot.sh compare` and handles any follow-up `COMMENT` / `APPROVE` / `--allow-empty-comment` confirmation.
+2. **New PRs & Authored PRs:** Dispatch parallel Phase 2 subagents for any newly qualifying `direct`/`assigned`/`team` PRs and any `authored` PRs whose `headRefOid` changed past `latestJayReviewOid` (or in-session reviewed SHA); add any commented, blocked, pending-CI, or high-risk PRs to the watch list.
+3. **Report & re-arm:** Print the **Periodic Output Format** report below, then launch the next `reviewbot.sh wait` background task with the updated `--watch` list (keeping `--state <scratch_dir>/reviewbot_state.json` and `--since <polledAt>`) and end the turn.
 
 ### Periodic Output Format
 
-Always separate **others' PRs needing your review/sign-off** from **your own open PRs** at the top of every tick report (even when nothing changed on the tick, so Jay never has to scroll back; omit either section when empty):
+Because `reviewbot.sh wait` suppresses quiet ticks at 0 LLM tokens, reports only fire when something changes. Always separate **others' PRs needing your review/sign-off** from **your own open PRs** at the top of every wakeup report (omit either section when empty):
 
 - **What belongs in `### Needs Your Review / Input` (others' PRs only, `author != jaybocc2`):**
   - High-risk PRs ready for manual sign-off (clean + CI green, or clean pending Jay's eyes)

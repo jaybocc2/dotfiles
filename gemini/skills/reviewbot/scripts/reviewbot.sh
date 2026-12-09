@@ -4,7 +4,8 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  reviewbot.sh poll [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601|now] [--watch num1,num2,...]
+  reviewbot.sh poll [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601|now] [--watch num1,num2,...] [--save-state FILE]
+  reviewbot.sh wait [--interval SEC] --state FILE [--repo owner/name] [--org org] [--user login] [--team org/slug] [--since ISO8601|now] [--watch num1,num2,...]
   reviewbot.sh inspect [--no-diff] <owner/repo> <pr_num> [pr_num2 ...]
   reviewbot.sh file <owner/repo> <ref> <path> [path2 ...]
   reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>
@@ -33,6 +34,61 @@ validate_ref() {
   [[ "$1" =~ ^[0-9A-Za-z._/-]+$ && "$1" != *..* ]] || die "Invalid ref: $1"
 }
 
+fingerprint_poll() {
+  local user="$1"
+  jq -S --arg user "$user" '{
+    watched: [(.watched // [])[] | {
+      number,
+      state,
+      headRefOid,
+      reviewDecision,
+      ci,
+      nonUserCommentCount: ([.recentComments[]? | select(.author != $user)] | length),
+      lastNonUserCommentAt: ([.recentComments[]? | select(.author != $user) | .createdAt] | max // null),
+      threads: ([.jayThreads[]? | {
+        path,
+        line,
+        isResolved,
+        nonUserReplies: ([.comments[]? | select(.author != $user)] | length),
+        lastNonUserReplyAt: ([.comments[]? | select(.author != $user) | .createdAt] | max // null)
+      }] | sort_by(.path, .line))
+    }] | sort_by(.number),
+    authored: [(.authored // [])[] | {repo, number, headRefOid, decision, ci}] | sort_by(.repo, .number),
+    direct: [(.direct // [])[] | {repo, number, headRefOid, ci}] | sort_by(.repo, .number),
+    assigned: [(.assigned // [])[] | {repo, number, headRefOid, ci}] | sort_by(.repo, .number),
+    team: [(.team // [])[] | {repo, number, headRefOid, ci}] | sort_by(.repo, .number)
+  }'
+}
+
+has_actionable_change() {
+  local prev_file="$1"
+  local cur_fp="$2"
+  local changed
+  changed="$(jq -r --slurpfile prev "$prev_file" '
+    ($prev[0]) as $p | . as $c |
+    def queue_changed($prev_list; $cur_list):
+      ($prev_list | map({("\(.repo)#\(.number)"): .}) | add // {}) as $pm |
+      any($cur_list[]; . as $item | ($pm["\($item.repo)#\($item.number)"] == null) or ($pm["\($item.repo)#\($item.number)"] != $item));
+    (($c.authored != $p.authored)
+    or (
+      ($p.watched | map({(.number | tostring): .}) | add // {}) as $pw |
+      any($c.watched[]; . as $w | ($pw[($w.number | tostring)] != null) and ($pw[($w.number | tostring)] != $w))
+    )
+    or queue_changed($p.direct; $c.direct)
+    or queue_changed($p.assigned; $c.assigned)
+    or queue_changed($p.team; $c.team))
+  ' <<< "$cur_fp")"
+  [[ "$changed" == "true" ]]
+}
+
+write_atomic() {
+  local dest="$1"
+  local content="$2"
+  mkdir -p "$(dirname "$dest")"
+  printf '%s\n' "$content" > "${dest}.tmp"
+  mv "${dest}.tmp" "$dest"
+}
+
 cmd_poll() {
   local repo="monacoinc/monaco"
   local org="monacoinc"
@@ -40,6 +96,7 @@ cmd_poll() {
   local team="monacoinc/cloud-platform"
   local since=""
   local watch=""
+  local save_state=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -49,6 +106,7 @@ cmd_poll() {
       --team) team="${2:-}"; shift 2 ;;
       --since) since="${2:-}"; shift 2 ;;
       --watch) watch="${2:-}"; shift 2 ;;
+      --save-state) save_state="${2:-}"; shift 2 ;;
       -h|--help) usage; exit 0 ;;
       *) die "Unknown option for poll: $1" ;;
     esac
@@ -139,7 +197,8 @@ fragment prSummary on PullRequest {
 }
 ${watch_fragment}"
 
-  gh api graphql -f query="$query" | jq --arg user "$user" --arg since "$since" --arg polled_at "$polled_at" '
+  local poll_json
+  poll_json="$(gh api graphql -f query="$query" | jq --arg user "$user" --arg since "$since" --arg polled_at "$polled_at" '
     def not_bot: ((.author.login // "") | IN("dependabot", "dependabot[bot]", "devin-ai-integration", "devin-ai-integration[bot]") | not);
     def map_pr: {
       repo: .repository.nameWithOwner,
@@ -178,7 +237,69 @@ ${watch_fragment}"
       direct: [.data.directPrs.nodes[] | select(not_bot) | map_pr],
       assigned: [.data.assignedPrs.nodes[] | select(not_bot) | select(.author.login != $user) | map_pr],
       team: [.data.teamPrs.nodes[] | select(not_bot) | select($since == "" or .createdAt > $since or .updatedAt > $since) | map_pr]
-    }'
+    }')"
+
+  if [[ -n "$save_state" ]]; then
+    local fp
+    fp="$(fingerprint_poll "$user" <<< "$poll_json")"
+    write_atomic "$save_state" "$fp"
+  fi
+
+  printf '%s\n' "$poll_json"
+}
+
+cmd_wait() {
+  local interval="60"
+  local state_file=""
+  local user="jaybocc2"
+  local since=""
+  local pass_args=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --interval) interval="${2:-}"; shift 2 ;;
+      --state) state_file="${2:-}"; shift 2 ;;
+      --user) user="${2:-}"; pass_args+=(--user "$user"); shift 2 ;;
+      --since) since="${2:-}"; shift 2 ;;
+      --repo|--org|--team|--watch) pass_args+=("$1" "${2:-}"); shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "Unknown option for wait: $1" ;;
+    esac
+  done
+
+  [[ "$interval" =~ ^[1-9][0-9]*$ ]] || die "Invalid interval: $interval"
+  [[ -n "$state_file" ]] || die "Missing required --state FILE for wait"
+
+  if [[ "$since" == "now" ]]; then
+    since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  fi
+  if [[ -n "$since" ]]; then
+    pass_args+=(--since "$since")
+  fi
+
+  local poll_json cur_fp
+  while true; do
+    if ! poll_json="$(cmd_poll "${pass_args[@]}")"; then
+      sleep "$interval"
+      continue
+    fi
+
+    cur_fp="$(fingerprint_poll "$user" <<< "$poll_json")"
+    if [[ ! -f "$state_file" ]]; then
+      write_atomic "$state_file" "$cur_fp"
+      sleep "$interval"
+      continue
+    fi
+
+    if has_actionable_change "$state_file" "$cur_fp"; then
+      write_atomic "$state_file" "$cur_fp"
+      printf '%s\n' "$poll_json"
+      exit 0
+    fi
+
+    write_atomic "$state_file" "$cur_fp"
+    sleep "$interval"
+  done
 }
 
 cmd_inspect() {
@@ -350,6 +471,7 @@ main() {
 
   case "$subcommand" in
     poll) cmd_poll "$@" ;;
+    wait) cmd_wait "$@" ;;
     inspect) cmd_inspect "$@" ;;
     file) cmd_file "$@" ;;
     compare) cmd_compare "$@" ;;
