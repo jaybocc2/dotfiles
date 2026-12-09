@@ -53,7 +53,7 @@ Write the JSON payload (`commit_id` / `headRefOid`, `event`, `body`, and `commen
 
 Select `event` based on findings:
 - `REQUEST_CHANGES`: Mandatory for `[CRITICAL]` issues (including production credentials/keys in non-prod) and blocking `[HIGH]` issues when requesting changes.
-- `APPROVE`: Only on low/moderate-risk PRs authored by someone else when clean (or only non-blocking feedback remains), after confirming all existing reviewer/bot threads are addressed or benign. Never auto-approve high-risk PRs (secrets/IAM/auth, prod infra/networking/stateful Terraform, DB migrations/data-deletion pipelines, oversized ~400+ line or mixed infra+app PRs).
+- `APPROVE`: Only on low/moderate-risk PRs authored by someone else when clean (or only non-blocking feedback remains), after confirming all existing reviewer/bot threads are addressed or benign. Never auto-approve high-risk PRs (secrets/IAM/auth, prod infra/networking/stateful Terraform, DB migrations/data-deletion pipelines, oversized ~400+ line or mixed infra+app PRs), except clean, CI/TFC-green, Artie-only changes (including `live/production/` Artie Terraform) that do not touch secrets/credentials/IAM/auth, bundle unrelated high-risk changes, or introduce `[CRITICAL]`/`[HIGH]` findings.
 - `COMMENT`: Always use `COMMENT` on self-authored PRs (GitHub forbids `APPROVE`/`REQUEST_CHANGES` on your own PRs), on clean high-risk PRs deferred for manual human sign-off, when leaving feedback without approving/requesting changes, or when explicitly requested.
 
 **Autonomous / Batch / Watcher Mode**

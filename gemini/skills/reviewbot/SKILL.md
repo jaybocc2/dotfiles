@@ -72,7 +72,7 @@ Use `reviewbot.sh file <owner/repo> <headRefOid> <path> [path2 ...]` to read ful
 
 - **High-risk PRs (never auto-approve):** Never auto-approve high-risk PRs on initial review or on watcher ticks. If there are findings, post them via `COMMENT` (or `REQUEST_CHANGES` for `[CRITICAL]` / hard blockers). If a high-risk PR is **clean**, do **NOT** post an empty "holding approval" comment to GitHub — surface it locally under `### Needs Your Review / Input` instead. High-risk includes:
   - Secrets, credentials, KMS, IAM roles/policies/trust boundaries, OAuth/OIDC/RBAC, or auth/authz logic.
-  - Production infrastructure & networking (`live/production/` Terraform, VPC/Tailscale/DNS/CDN/WAF/security groups, RDS/Aurora, S3 buckets/retention, EKS/cluster upgrades, destructive/stateful infra changes).
+  - Production infrastructure & networking (`live/production/` Terraform, VPC/Tailscale/DNS/CDN/WAF/security groups, RDS/Aurora, S3 buckets/retention, EKS/cluster upgrades, destructive/stateful infra changes) — **exception:** clean, CI/TFC-green, Artie-only changes (including `live/production/` Artie Terraform config/variables and `modules/artie*`) may be auto-approved once unresolved threads are clear, provided they do not touch secrets/credentials/IAM/auth, bundle unrelated high-risk changes, or introduce `[CRITICAL]`/`[HIGH]` findings.
   - Database migrations (locking/triggers/publications/backfills) and data-mutating/deletion/retention/restore pipelines.
   - Large or cross-cutting PRs (~400+ lines added, mixed infra + app code, or multi-tenant `org_id`/compliance/billing boundaries).
   - Any PR with a `[CRITICAL]` or `[HIGH]` finding (even after replies/fixes, require human sign-off if risk remains high).
