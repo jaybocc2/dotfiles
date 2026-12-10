@@ -40,6 +40,7 @@ Override any default when the user specifies otherwise:
 - **Org:** `monacoinc`
 - **Local repo (read-only static context):** `/Users/jaybendon/repos/work/main.monaco`
 - **Poll interval:** `60` seconds (1 minute) via background `reviewbot.sh wait` (0 LLM tokens while idle — do NOT use `schedule` cron; skip launching `wait` if the user asks for a single pass)
+- **Models:** Launch via the `reviewbot` shell alias (`agy --model gemini-4-hydrogen-low -i "/reviewbot"`) to run the watcher coordinator on `Gemini 4 Hydrogen` and minimize orchestration cost; dispatch PR reviewer subagents with `Model: "pro"` so code reviews keep full reasoning quality.
 - **State file:** `<scratch_dir>/reviewbot_state.json`
 - **Session start UTC timestamp:** Read `polledAt` from the initial `reviewbot.sh poll` JSON output (or pass `--since now` to start scoping team PRs from the current moment) — never call `date` in shell.
 
@@ -65,7 +66,7 @@ Apply triage filters before inspecting diffs:
 
 **NEVER run `reviewbot.sh inspect`, `compare`, or `file` directly in the watcher coordinator conversation** — loading PR diffs into the long-lived watcher context balloons prompt size and burns quota on every wakeup.
 
-Instead, spawn one subagent per qualifying PR in parallel via `invoke_subagent` (`TypeName: "self"`, `Role: "PR #<num> Reviewer"`, `Model: "inherit"`). Give each subagent:
+Instead, spawn one subagent per qualifying PR in parallel via `invoke_subagent` (`TypeName: "self"`, `Role: "PR #<num> Reviewer"`, `Model: "pro"`). Give each subagent:
 - `<owner/repo>`, `<pr_num>`, `<headRefOid>` (plus `<old_sha>` if re-reviewing via `compare`), and `<scratch_dir>/review_<num>.json`
 - Instructions to:
   1. Inspect the PR via `reviewbot.sh inspect <owner/repo> <pr_num>` (or `reviewbot.sh compare <owner/repo> <pr_num> <old_sha> <new_sha>` on re-reviews) and `reviewbot.sh file` / read-only `rg`/`fd`/`sg` in `/Users/jaybendon/repos/work/main.monaco` as needed (static review only — no linters, test suites, `kustomize`, or live MCPs).
@@ -134,8 +135,8 @@ When `reviewbot.sh wait` exits with new poll JSON:
 1. **Watched PRs** (commented, blocked, pending-CI, high-risk, or waiting on a prerequisite):
    - Drop from the watch list once `CLOSED`, `MERGED`, or `APPROVED` by `jaybocc2` (and not reversed).
    - If a **low/moderate-risk** PR was held solely for pending CI and `ci` is now `SUCCESS` with the same `headRefOid` and no new comments/reviews, handle it directly in the coordinator (submit `APPROVE` via `write_file` + `reviewbot.sh submit` without spawning a subagent).
-   - If `headRefOid` changed or new non-Jay comments/replies arrived, dispatch a fresh Phase 2 subagent (`invoke_subagent`) passing `old_sha` and `new_sha` so it inspects via `reviewbot.sh compare` and handles any follow-up `COMMENT` / `APPROVE` / `--allow-empty-comment` confirmation.
-2. **New PRs & Authored PRs:** Dispatch parallel Phase 2 subagents for any newly qualifying `direct`/`assigned`/`team` PRs and any `authored` PRs whose `headRefOid` changed past `latestJayReviewOid` (or in-session reviewed SHA); add any commented, blocked, pending-CI, or high-risk PRs to the watch list.
+   - If `headRefOid` changed or new non-Jay comments/replies arrived, dispatch a fresh Phase 2 subagent (`invoke_subagent`, `Model: "pro"`) passing `old_sha` and `new_sha` so it inspects via `reviewbot.sh compare` and handles any follow-up `COMMENT` / `APPROVE` / `--allow-empty-comment` confirmation.
+2. **New PRs & Authored PRs:** Dispatch parallel Phase 2 subagents (`Model: "pro"`) for any newly qualifying `direct`/`assigned`/`team` PRs and any `authored` PRs whose `headRefOid` changed past `latestJayReviewOid` (or in-session reviewed SHA); add any commented, blocked, pending-CI, or high-risk PRs to the watch list.
 3. **Report & re-arm:** Print the **Periodic Output Format** report below, then launch the next `reviewbot.sh wait` background task with the updated `--watch` list (keeping `--state <scratch_dir>/reviewbot_state.json` and `--since <polledAt>`) and end the turn.
 
 ### Periodic Output Format

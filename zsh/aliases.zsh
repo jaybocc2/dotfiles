@@ -32,3 +32,6 @@ alias reloadlocalizedzsh="source ${HOME}/.localized.zsh"
 alias reloadaliases="source $ZSH_CUSTOM/aliases.zsh"
 alias reloadsshagent="source $ZSH_CUSTOM/ssh-agent.zsh"
 alias killsshagent="pkill ssh-agent"
+
+# antigravity
+alias reviewbot='agy --model gemini-4-hydrogen-low -i "/reviewbot"'
