@@ -11,3 +11,4 @@ gemini/oauth_creds.json
 gemini/projects.json
 gemini/state.json
 gemini/trustedFolders.json
+gemini/config/mcp_config.json

@@ -1,0 +1,97 @@
+{
+  "mcpServers": {
+    "astgrep": {
+      "args": [
+        "--from",
+        "git+https://github.com/ast-grep/ast-grep-mcp",
+        "ast-grep-server"
+      ],
+      "command": "uvx",
+      "disabled": true
+    },
+    "context7": {
+      "args": [
+        "-y",
+        "@upstash/context7-mcp"
+      ],
+      "command": "npx",
+      "tools": {
+        "query-docs": {
+          "eager": true
+        },
+        "resolve-library-id": {
+          "eager": true
+        }
+      }
+    },
+    "datadog": {
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://mcp.us5.datadoghq.com/v1/mcp"
+      ],
+      "command": "npx",
+      "tools": {
+        "aggregate_spans": {
+          "eager": true
+        },
+        "analyze_datadog_logs": {
+          "eager": true
+        },
+        "get_datadog_metric": {
+          "eager": true
+        },
+        "get_datadog_trace": {
+          "eager": true
+        },
+        "search_datadog_logs": {
+          "eager": true
+        },
+        "search_datadog_metrics": {
+          "eager": true
+        },
+        "search_datadog_monitors": {
+          "eager": true
+        },
+        "search_datadog_spans": {
+          "eager": true
+        }
+      }
+    },
+    "linear": {
+      "serverUrl": "https://mcp.linear.app/mcp",
+      "tools": {
+        "get_issue": {
+          "eager": true
+        },
+        "get_project": {
+          "eager": true
+        },
+        "list_issues": {
+          "eager": true
+        },
+        "list_projects": {
+          "eager": true
+        }
+      }
+    },
+    "notion": {
+      "disabled": false,
+      "serverUrl": "https://mcp.notion.com/mcp",
+      "tools": {
+        "notion-fetch": {
+          "eager": true
+        },
+        "notion-search": {
+          "eager": true
+        }
+      }
+    },
+    "shopify-mcp": {
+      "args": [
+        "@shopify/dev-mcp@latest"
+      ],
+      "command": "pnpx"
+    }
+  }
+}

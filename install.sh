@@ -409,6 +409,11 @@ install_configs() {
     fi
   done
 
+  if [[ -f "$(pwd)/gemini/config/mcp_config.base.json" && ! -e "$(pwd)/gemini/config/mcp_config.json" ]]; then
+    echo "Seeding gemini/config/mcp_config.json from gemini/config/mcp_config.base.json"
+    cp "$(pwd)/gemini/config/mcp_config.base.json" "$(pwd)/gemini/config/mcp_config.json"
+  fi
+
   git update-index --skip-worktree gemini/antigravity-cli/settings.json 2>/dev/null || true
 }
 
