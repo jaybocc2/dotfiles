@@ -1,20 +1,37 @@
 #!/usr/bin/env zsh
 
-# -----------------------------------------------
-# SSH AGENT SETUP
-# -----------------------------------------------
-HOSTNAME=$(hostname -s)
-SSHAGENT=/usr/bin/ssh-agent
-SSHAGENTARGS=""
+() {
+  emulate -L zsh
 
-SSHEC=$(ps ax|grep -c "[s]sh-agent")
+  command -v ssh-agent >/dev/null 2>&1 || return 0
 
-if [ ${SSHEC} -eq 0 ]; then
-  eval $(${SSHAGENT} ${SSHAGENTARGS} > ~/.ssh/agent.${HOSTNAME}.${USER})
-  source ~/.ssh/agent.${HOSTNAME}.${USER}
-  for i in $(ls ~/.ssh/keys/ |grep -v '.pub'); do
-    ssh-add ~/.ssh/keys/${i}
-  done
-else
-  source ~/.ssh/agent.${HOSTNAME}.${USER}
-fi
+  local short_hostname="${HOST%%.*}"
+  local agent_env_file="${HOME}/.ssh/agent.${short_hostname}.${USER}"
+  local agent_status
+  local key_file
+
+  ssh-add -l >/dev/null 2>&1
+  agent_status=$?
+
+  if (( agent_status == 2 )) && [[ -f "${agent_env_file}" ]]; then
+    source "${agent_env_file}" >/dev/null
+    ssh-add -l >/dev/null 2>&1
+    agent_status=$?
+  fi
+
+  if (( agent_status == 2 )); then
+    (
+      umask 077
+      mkdir -p "${HOME}/.ssh" && ssh-agent -s >| "${agent_env_file}"
+    ) && source "${agent_env_file}" >/dev/null
+    ssh-add -l >/dev/null 2>&1
+    agent_status=$?
+  fi
+
+  if (( agent_status == 1 )) && [[ -d "${HOME}/.ssh/keys" ]]; then
+    for key_file in "${HOME}/.ssh/keys/"*(N-.); do
+      [[ "${key_file}" == *.pub ]] && continue
+      ssh-add "${key_file}"
+    done
+  fi
+}
