@@ -414,7 +414,7 @@ install_configs() {
     cp "$(pwd)/gemini/config/mcp_config.base.json" "$(pwd)/gemini/config/mcp_config.json"
   fi
 
-  git update-index --skip-worktree gemini/antigravity-cli/settings.json 2>/dev/null || true
+  git update-index --no-skip-worktree gemini/antigravity-cli/settings.json 2>/dev/null || true
 }
 
 install() {

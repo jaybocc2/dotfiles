@@ -7,6 +7,8 @@
 	autosetuprebase = always
 [branch "master"]
 	rebase = true
+[rebase]
+	autoStash = true
 [fetch]
 	recurseSubmodules = true
 [push]
@@ -25,8 +27,12 @@
 [alias]
 	syncmain = "!f() { CURRENT_BRANCH=$(git symbolic-ref --short HEAD); if [ \"$CURRENT_BRANCH\" = main ]; then echo 'Error: cannot run syncmain on main branch.' >&2; exit 1; fi; git checkout main && git pull origin main && git checkout \"$CURRENT_BRANCH\" && git rebase origin/main && git push origin \"$CURRENT_BRANCH\" --force-with-lease; }; f"
 
-[filter "clean-trusted-workspaces"]
-	clean = "if command -v jq >/dev/null 2>&1; then jq --arg home \"$HOME\" '.trustedWorkspaces = [.trustedWorkspaces[] | select(. == ($home + \"/repos/jaybocc2/dotfiles\") or . == $home or (startswith($home + \"/repos/\") | not))]'; else cat; fi"
-	smudge = "cat"
+[filter "agy-settings"]
+	clean = "if [ -x \"$HOME/bin/agy-settings-clean\" ]; then \"$HOME/bin/agy-settings-clean\"; else cat; fi"
+	smudge = "if [ -x \"$HOME/bin/agy-settings-smudge\" ]; then \"$HOME/bin/agy-settings-smudge\"; else cat; fi"
+
+[merge "agy-settings"]
+	name = Semantic JSON merge for Antigravity CLI settings
+	driver = "if [ -x \"$HOME/bin/agy-settings-merge\" ]; then \"$HOME/bin/agy-settings-merge\" %O %A %B; else git merge-file %A %O %B; fi"
 
 
