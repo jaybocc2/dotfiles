@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if ! command -v jq >/dev/null 2>&1; then
+  cat
+  exit 0
+fi
+
+input=$(cat)
+if [[ -z "${input}" ]]; then
+  exit 0
+fi
+
+if ! printf '%s' "${input}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  printf '%s\n' "${input}"
+  exit 0
+fi
+
+local_dir="${HOME}/.gemini/antigravity-cli"
+local_state="${local_dir}/settings.local.json"
+
+if [[ -d "${local_dir}" && -w "${local_dir}" ]]; then
+  incoming_local=$(printf '%s' "${input}" | jq -S '{agentMode, model, trustedWorkspaces} | with_entries(select(.value != null))')
+  if [[ "${incoming_local}" != "{}" ]]; then
+    merged_local="${incoming_local}"
+    if [[ -f "${local_state}" && -r "${local_state}" ]] && jq -e 'type == "object"' "${local_state}" >/dev/null 2>&1; then
+      merged_local=$(jq -S -n --argjson existing "$(cat "${local_state}")" --argjson incoming "${incoming_local}" '$existing * $incoming')
+    fi
+
+    current_local=""
+    if [[ -f "${local_state}" && -r "${local_state}" ]]; then
+      current_local=$(jq -S '.' "${local_state}" 2>/dev/null || true)
+    fi
+
+    if [[ "${merged_local}" != "${current_local}" ]]; then
+      tmp_file=$(mktemp "${local_dir}/.settings.local.json.XXXXXX" 2>/dev/null || true)
+      if [[ -n "${tmp_file}" ]]; then
+        if printf '%s\n' "${merged_local}" > "${tmp_file}" 2>/dev/null; then
+          mv -f "${tmp_file}" "${local_state}" 2>/dev/null || rm -f "${tmp_file}" 2>/dev/null || true
+        else
+          rm -f "${tmp_file}" 2>/dev/null || true
+        fi
+      fi
+    fi
+  fi
+fi
+
+printf '%s' "${input}" | jq -S '
+  del(.trustedWorkspaces, .model, .agentMode)
+  | if (.permissions | type) == "object" then
+      .permissions |= with_entries(
+        if (.value | type) == "array" then .value |= unique else . end
+      )
+    else . end
+'

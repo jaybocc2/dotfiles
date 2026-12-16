@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if ! command -v jq >/dev/null 2>&1; then
+  cat
+  exit 0
+fi
+
+input=$(cat)
+if [[ -z "${input}" ]]; then
+  exit 0
+fi
+
+if ! printf '%s' "${input}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  printf '%s\n' "${input}"
+  exit 0
+fi
+
+local_state="${HOME}/.gemini/antigravity-cli/settings.local.json"
+
+if [[ -f "${local_state}" && -r "${local_state}" ]] && jq -e 'type == "object"' "${local_state}" >/dev/null 2>&1; then
+  jq -S -n --argjson shared "${input}" --argjson local_overrides "$(cat "${local_state}")" '
+    $shared + ($local_overrides | {agentMode, model, trustedWorkspaces} | with_entries(select(.value != null)))
+  '
+else
+  printf '%s' "${input}" | jq -S '.'
+fi

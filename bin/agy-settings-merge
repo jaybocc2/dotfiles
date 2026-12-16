@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+base_file="$1"
+ours_file="$2"
+theirs_file="$3"
+
+if ! command -v jq >/dev/null 2>&1; then
+  exec git merge-file "${ours_file}" "${base_file}" "${theirs_file}"
+fi
+
+is_valid_json_or_empty() {
+  local file_path="$1"
+  [[ ! -s "${file_path}" ]] || jq -e 'type == "object"' "${file_path}" >/dev/null 2>&1
+}
+
+if ! is_valid_json_or_empty "${base_file}" || ! is_valid_json_or_empty "${ours_file}" || ! is_valid_json_or_empty "${theirs_file}"; then
+  exec git merge-file "${ours_file}" "${base_file}" "${theirs_file}"
+fi
+
+tmp_file=$(mktemp "${ours_file}.XXXXXX")
+trap 'rm -f "${tmp_file}"' EXIT
+
+jq -S -n \
+  --slurpfile base_arr "${base_file}" \
+  --slurpfile ours_arr "${ours_file}" \
+  --slurpfile theirs_arr "${theirs_file}" '
+  def strip_local:
+    if type == "object" then del(.trustedWorkspaces, .model, .agentMode) else . end;
+
+  def merge_set($o; $a; $b):
+    ((($o // []) - (($o // []) - ($a // [])) - (($o // []) - ($b // [])))
+      + (($a // []) - ($o // []))
+      + (($b // []) - ($o // [])))
+    | unique;
+
+  def merge_values($o; $a; $b):
+    if $a == $b then $a
+    elif $a == $o then $b
+    elif $b == $o then $a
+    elif ($a | type) == "array" and ($b | type) == "array" then
+      merge_set(if ($o | type) == "array" then $o else [] end; $a; $b)
+    elif ($a | type) == "object" and ($b | type) == "object" then
+      (if ($o | type) == "object" then $o else {} end) as $obj_o
+      | ((($obj_o | keys_unsorted) + ($a | keys_unsorted) + ($b | keys_unsorted)) | unique) as $all_keys
+      | reduce $all_keys[] as $k ({};
+          ($obj_o | has($k)) as $in_o
+          | ($a | has($k)) as $in_a
+          | ($b | has($k)) as $in_b
+          | if $in_a and $in_b then
+              . + { ($k): merge_values($obj_o[$k]; $a[$k]; $b[$k]) }
+            elif $in_a then
+              if ($in_o | not) or ($a[$k] != $obj_o[$k]) then
+                . + { ($k): $a[$k] }
+              else . end
+            elif $in_b then
+              if ($in_o | not) or ($b[$k] != $obj_o[$k]) then
+                . + { ($k): $b[$k] }
+              else . end
+            else . end
+        )
+    else $b end;
+
+  (($base_arr[0] // {}) | strip_local) as $base
+  | (($ours_arr[0] // {}) | strip_local) as $ours
+  | (($theirs_arr[0] // {}) | strip_local) as $theirs
+  | merge_values($base; $ours; $theirs)
+  | if (.permissions | type) == "object" then
+      .permissions |= with_entries(
+        if (.value | type) == "array" then .value |= unique else . end
+      )
+    else . end
+' > "${tmp_file}"
+
+mv -f "${tmp_file}" "${ours_file}"
